@@ -47,8 +47,10 @@ Ingress나 로드밸런서 뒤에서는 `config.DILION_TRUSTED_PROXIES`를 반�
 지정하지 않으면 모든 클라이언트가 프록시 주소 하나를 공유하므로 rate limit도 함께
 받습니다.
 
-모든 replica가 privacy worker도 실행합니다. Postgres 잠금으로 서로 조율하므로 replica를
-늘려도 안전하지만, replica마다 polling 부하가 더해집니다(`DILION_PRIVACY_POLL_INTERVAL`).
+모든 replica가 privacy worker도 실행합니다. 작업을 Postgres에서 먼저 점유하므로 replica를
+늘려도 안전합니다. 할 일이 있는 동안에는 `DILION_PRIVACY_POLL_INTERVAL`(기본 30초),
+없으면 `DILION_PRIVACY_IDLE_INTERVAL`(기본 1시간)마다 DB를 확인합니다.
+자세한 내용은 [다중 instance와 replica](../../docs/multi-instance.md)를 참고하세요.
 
 ## 메트릭
 
@@ -93,6 +95,11 @@ Go runtime(`go_*`)과 프로세스(`process_*`) 메트릭도 함께 나옵니다
   않도록 `instance_id`입니다.
 - `dilion_privacy_deliveries_total{outcome="dead"}`가 늘었다면 webhook/connector 전달이
   재시도를 모두 소진한 것이므로 사람이 확인해야 합니다.
+
+- `dilion_privacy_worker_runs_total`은 실제로 실행된 작업만 셉니다. `probe`는 할 일이 있는지
+  확인하는 쿼리로, 할 일이 없는 동안에는 주로 `probe`와 `reconfirm`만 늘어납니다.
+- pool 메트릭은 이 프로세스가 사용한 instance만 나옵니다. 메트릭 수집 때문에 닫혀 있던
+  pool이 열리지는 않습니다.
 
 예시 알림 규칙:
 

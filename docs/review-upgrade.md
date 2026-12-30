@@ -2,7 +2,7 @@
 
 ## 런타임과 권한
 
-- Go 1.26.8 이상을 사용한다. CI와 parity 빌드도 동일한 최소 패치로 맞췄다.
+- Go 1.27.5 이상을 사용한다. CI와 parity 빌드도 동일한 최소 패치로 맞췄다.
 - Go 의존성을 갱신했고 CI의 독립 `govulncheck` job이 도달 가능한 취약점을 검사한다.
 - 사용자 관리 API는 `service_role`·`supabase_admin` 역할 지정을 거부한다.
   사용자 정의 RLS 역할은 유지한다. 기존 잘못된 사용자 행도 로그인·refresh·OAuth

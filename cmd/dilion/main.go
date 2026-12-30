@@ -92,10 +92,12 @@ func run() error {
 	if v := os.Getenv("DILION_OUTBOUND_ALLOWED_NETWORKS"); v != "" {
 		opts = append(opts, dilion.WithOutboundNetworks(v))
 	}
-	// Go durations ("30s", "1h"): see dilion.WithPrivacyWorkerIntervals.
-	var poll, retention time.Duration
+	// Go durations ("30s", "1h"): see dilion.WithPrivacyWorkerIntervals and
+	// dilion.WithPrivacyIdleInterval.
+	var poll, idle, retention time.Duration
 	for name, d := range map[string]*time.Duration{
 		"DILION_PRIVACY_POLL_INTERVAL":      &poll,
+		"DILION_PRIVACY_IDLE_INTERVAL":      &idle,
 		"DILION_PRIVACY_RETENTION_INTERVAL": &retention,
 	} {
 		if v := os.Getenv(name); v != "" {
@@ -108,6 +110,9 @@ func run() error {
 	}
 	if poll > 0 || retention > 0 {
 		opts = append(opts, dilion.WithPrivacyWorkerIntervals(poll, retention))
+	}
+	if idle > 0 {
+		opts = append(opts, dilion.WithPrivacyIdleInterval(idle))
 	}
 	if truthy(os.Getenv("DILION_DEV_NO_ADMIN_MFA")) {
 		opts = append(opts, dilion.WithoutAdminMFA())

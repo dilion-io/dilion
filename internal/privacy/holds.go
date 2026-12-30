@@ -78,6 +78,7 @@ func (e *Engine) ReleaseHold(ctx context.Context, id, releasedBy string) (*Legal
 		}
 		if n := tag.RowsAffected(); n > 0 {
 			e.log.Info("erasure requests resumed after hold release", "user_id", h.UserID, "count", n)
+			e.wake.maintenance(0)
 		}
 	}
 	e.log.Warn("legal hold released", "hold_id", h.ID, "user_id", h.UserID, "released_by", releasedBy)

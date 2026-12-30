@@ -190,7 +190,7 @@ func TestPoolCollectorReportsResolverErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = `
-# HELP dilion_db_pool_scrape_error 1 when the instance list or a pool could not be resolved during this scrape.
+# HELP dilion_db_pool_scrape_error 1 when the instance list could not be resolved during this scrape.
 # TYPE dilion_db_pool_scrape_error gauge
 dilion_db_pool_scrape_error 1
 `

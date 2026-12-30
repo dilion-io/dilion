@@ -19,10 +19,13 @@
 // A claim-based check could never give that guarantee, because verifiers
 // outside Dilion's middleware only look at the signature.
 //
-// Caching: constructed per-instance objects (the privacy Engine and the token
-// service) are cached by instance id and never invalidated. A resolver must
-// therefore return stable results for a given id — changing the pool, KMS,
-// keys, policy or PII field definitions behind an id requires a restart.
+// Caching: the pool is never cached — every use asks the resolver, so an
+// embedder may close the pools of idle instances, or move an instance to
+// another server, at any time. The KMS is asked for again whenever the pool
+// changes, because the built-in one keeps its keys in that database. The
+// privacy Engine (policy and PII field definitions) and the token service
+// (JWT keys) are cached by instance id until Forget; changing those behind an
+// id takes effect only then.
 package instances
 
 import (
@@ -36,6 +39,7 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -152,10 +156,15 @@ type Config struct {
 	// OutboundNetworks are the private networks every instance's privacy
 	// webhook destinations may reach (netguard).
 	OutboundNetworks netguard.Networks
-	// PollInterval and RetentionInterval pace every instance's privacy
+	// PollInterval, IdleInterval and RetentionInterval pace every instance's privacy
 	// workers (privacy.EngineDeps); zero means the privacy defaults.
 	PollInterval      time.Duration
+	IdleInterval      time.Duration
 	RetentionInterval time.Duration
+	// WakeMaintenance and WakeDeliveries tell the scheduler that an instance's
+	// engine has written work (privacy.EngineDeps); nil when none runs.
+	WakeMaintenance func(instanceID string, after time.Duration)
+	WakeDeliveries  func(instanceID string, after time.Duration)
 	// Metrics is shared by every instance's privacy Engine; nil records
 	// nothing.
 	Metrics *metrics.Metrics
@@ -179,6 +188,11 @@ type Registry struct {
 	// with it, to warn when two instances share keys (which would let one
 	// instance's tokens pass verification at the other).
 	keyOwner map[string]string
+
+	// pools remembers the pool last resolved for each instance (id ->
+	// weak.Pointer[pgxpool.Pool]), for KnownPools. Weak, so that it does not
+	// keep a pool alive that the embedder has closed and dropped.
+	pools sync.Map
 }
 
 var _ ports.TokenVerifier = (*Registry)(nil)
@@ -225,7 +239,39 @@ func (r *Registry) PoolFor(ctx context.Context, id string) (*pgxpool.Pool, error
 	if pool == nil {
 		return nil, fmt.Errorf("instances: no pool for instance %q", id)
 	}
+	if known, ok := r.pools.Load(id); !ok || known.(weak.Pointer[pgxpool.Pool]).Value() != pool {
+		r.pools.Store(id, weak.Make(pool))
+	}
 	return pool, nil
+}
+
+// KnownPools returns the pools this process has been using, by instance id. It
+// does not ask the resolver: that would open a pool for every instance the
+// embedder had let go idle.
+func (r *Registry) KnownPools() map[string]*pgxpool.Pool {
+	out := map[string]*pgxpool.Pool{}
+	r.pools.Range(func(id, ref any) bool {
+		if p := ref.(weak.Pointer[pgxpool.Pool]).Value(); p != nil {
+			out[id.(string)] = p
+		}
+		return true
+	})
+	return out
+}
+
+// Forget drops everything cached for an instance. The next use builds it anew
+// from the resolver.
+func (r *Registry) Forget(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.engines, id)
+	delete(r.tokens, id)
+	for fp, owner := range r.keyOwner {
+		if owner == id {
+			delete(r.keyOwner, fp)
+		}
+	}
+	r.pools.Delete(id)
 }
 
 // KMS resolves the KMS of the instance selected on ctx.
@@ -254,7 +300,8 @@ func (r *Registry) PIIFields(ctx context.Context) ([]byte, error) {
 }
 
 // Engine returns the compliance engine of the instance selected on ctx,
-// constructing it on first use. Engines are cached per instance id forever.
+// constructing it on first use. Engines are cached per instance id until
+// Forget.
 func (r *Registry) Engine(ctx context.Context) (*privacy.Engine, error) {
 	return r.EngineFor(ctx, Current(ctx))
 }
@@ -290,12 +337,8 @@ func (r *Registry) EngineFor(ctx context.Context, id string) (*privacy.Engine, e
 }
 
 func (r *Registry) buildEngine(ctx context.Context, id string) (*privacy.Engine, error) {
-	pool, err := r.PoolFor(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	kms, err := r.KMSFor(ctx, id)
-	if err != nil {
+	kms := &instanceKMS{registry: r, id: id}
+	if _, err := kms.current(ctx); err != nil {
 		return nil, err
 	}
 	policy, err := r.cfg.Resolver.PolicyYAML(ctx, id)
@@ -306,8 +349,18 @@ func (r *Registry) buildEngine(ctx context.Context, id string) (*privacy.Engine,
 	if err != nil {
 		return nil, fmt.Errorf("instances: pii fields for instance %q: %w", id, err)
 	}
+	wake := func(f func(string, time.Duration)) func(time.Duration) {
+		if f == nil {
+			return nil
+		}
+		return func(after time.Duration) { f(id, after) }
+	}
 	e, err := privacy.NewEngine(privacy.EngineDeps{
-		Pool:              pool,
+		Pools: func(ctx context.Context) (*pgxpool.Pool, error) {
+			return r.PoolFor(ctx, id)
+		},
+		WakeMaintenance:   wake(r.cfg.WakeMaintenance),
+		WakeDeliveries:    wake(r.cfg.WakeDeliveries),
 		KMS:               kms,
 		Hooks:             r.cfg.Hooks,
 		Clock:             r.cfg.Clock,
@@ -319,6 +372,7 @@ func (r *Registry) buildEngine(ctx context.Context, id string) (*privacy.Engine,
 		OutboundNetworks:  r.cfg.OutboundNetworks,
 		Logger:            r.cfg.Logger,
 		PollInterval:      r.cfg.PollInterval,
+		IdleInterval:      r.cfg.IdleInterval,
 		RetentionInterval: r.cfg.RetentionInterval,
 		Metrics:           r.cfg.Metrics,
 	})
@@ -352,7 +406,7 @@ func (r *Registry) Tokens(ctx context.Context) (*auth.TokenService, error) {
 }
 
 // TokensFor returns an explicit instance's token service. Services are cached
-// per instance id forever, like engines.
+// per instance id until Forget, like engines.
 func (r *Registry) TokensFor(ctx context.Context, id string) (*auth.TokenService, error) {
 	r.mu.RLock()
 	ts, ok := r.tokens[id]

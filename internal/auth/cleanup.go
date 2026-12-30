@@ -11,7 +11,6 @@ package auth
 import (
 	"context"
 	"log/slog"
-	"math/rand/v2"
 	"strconv"
 	"time"
 )
@@ -25,45 +24,24 @@ const refreshTokenRetention = 30 * 24 * time.Hour
 // several passes instead of locking a table for minutes.
 const cleanupBatch = 5000
 
-// RunCleanup runs the cleanup pass periodically until ctx is cancelled. It
-// returns immediately when Config.CleanupEnabled is false.
-//
-// The first pass is delayed by a random fraction of the interval so several
-// instances started together do not all sweep at once.
-func (a *api) RunCleanup(ctx context.Context) {
-	if !a.cfg.CleanupEnabled {
-		a.log.InfoContext(ctx, "auth: database cleanup disabled")
-		return
+// cleanup runs one cleanup pass and logs its result.
+func (a *api) cleanup(ctx context.Context) (int64, error) {
+	n, err := a.cleanupOnce(ctx)
+	switch {
+	case ctx.Err() != nil:
+	case err != nil:
+		a.log.WarnContext(ctx, "auth: cleanup pass failed", slog.String("error", err.Error()))
+	case n > 0:
+		a.log.InfoContext(ctx, "auth: cleanup removed expired rows", slog.Int64("rows", n))
 	}
-	interval := a.cfg.CleanupInterval
-
-	timer := time.NewTimer(time.Duration(rand.Int64N(int64(interval))))
-	defer timer.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-
-		if n, err := a.cleanupOnce(ctx); err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			a.log.WarnContext(ctx, "auth: cleanup pass failed", slog.String("error", err.Error()))
-		} else if n > 0 {
-			a.log.InfoContext(ctx, "auth: cleanup removed expired rows", slog.Int64("rows", n))
-		}
-
-		timer.Reset(interval)
-	}
+	return n, err
 }
 
 // cleanupOnce deletes one batch of expired rows and reports how many were
 // removed. It is safe to run concurrently with the request path and with other
-// instances: every statement is an unconditional DELETE on rows that are already
-// unusable.
+// replicas: every statement deletes rows that are already unusable, and skips
+// the ones another replica is deleting, instead of queueing up behind it — or
+// deadlocking with it over rows locked in a different order.
 func (a *api) cleanupOnce(ctx context.Context) (int64, error) {
 	pool, err := a.db(ctx)
 	if err != nil {
@@ -79,6 +57,7 @@ func (a *api) cleanupOnce(ctx context.Context) (int64, error) {
 			select ctid from auth.refresh_tokens
 			where revoked is true and updated_at < $1
 			limit $2
+			for update skip locked
 		)`, now.Add(-refreshTokenRetention), cleanupBatch)
 	if err != nil {
 		return total, err
@@ -92,6 +71,7 @@ func (a *api) cleanupOnce(ctx context.Context) (int64, error) {
 			select ctid from auth.sessions
 			where not_after is not null and not_after < $1
 			limit $2
+			for update skip locked
 		)`, now, cleanupBatch)
 	if err != nil {
 		return total, err
@@ -106,6 +86,7 @@ func (a *api) cleanupOnce(ctx context.Context) (int64, error) {
 			delete from auth.sessions
 			where ctid in (
 				select ctid from auth.sessions where created_at < $1 limit $2
+				for update skip locked
 			)`, now.Add(-tb), cleanupBatch)
 		if err != nil {
 			return total, err
@@ -119,6 +100,7 @@ func (a *api) cleanupOnce(ctx context.Context) (int64, error) {
 				select ctid from auth.sessions
 				where coalesce(refreshed_at, created_at) < $1
 				limit $2
+				for update skip locked
 			)`, now.Add(-it), cleanupBatch)
 		if err != nil {
 			return total, err
@@ -134,22 +116,22 @@ func (a *api) cleanupOnce(ctx context.Context) (int64, error) {
 		sql   string
 		arg   any
 	}{
-		{table: "dilion_auth.opaque_handshakes", sql: `delete from dilion_auth.opaque_handshakes where ctid in (select ctid from dilion_auth.opaque_handshakes where expires_at < $1 limit 5000)`, arg: now},
-		{table: "dilion_auth.opaque_session_keys", sql: `delete from dilion_auth.opaque_session_keys where ctid in (select ctid from dilion_auth.opaque_session_keys where expires_at < $1 limit 5000)`, arg: now},
-		{table: "dilion_auth.opaque_attempts", sql: `delete from dilion_auth.opaque_attempts where ctid in (select ctid from dilion_auth.opaque_attempts where window_start < $1 limit 5000)`, arg: now.Add(-time.Hour)},
-		{table: "dilion_auth.auth_attempts", sql: `delete from dilion_auth.auth_attempts where ctid in (select ctid from dilion_auth.auth_attempts where window_start < $1 limit 5000)`, arg: now.Add(-attemptWindow)},
+		{table: "dilion_auth.opaque_handshakes", sql: `delete from dilion_auth.opaque_handshakes where ctid in (select ctid from dilion_auth.opaque_handshakes where expires_at < $1 limit 5000 for update skip locked)`, arg: now},
+		{table: "dilion_auth.opaque_session_keys", sql: `delete from dilion_auth.opaque_session_keys where ctid in (select ctid from dilion_auth.opaque_session_keys where expires_at < $1 limit 5000 for update skip locked)`, arg: now},
+		{table: "dilion_auth.opaque_attempts", sql: `delete from dilion_auth.opaque_attempts where ctid in (select ctid from dilion_auth.opaque_attempts where window_start < $1 limit 5000 for update skip locked)`, arg: now.Add(-time.Hour)},
+		{table: "dilion_auth.auth_attempts", sql: `delete from dilion_auth.auth_attempts where ctid in (select ctid from dilion_auth.auth_attempts where window_start < $1 limit 5000 for update skip locked)`, arg: now.Add(-attemptWindow)},
 		{
 			// One-time tokens (confirmation, recovery, email change, ...).
 			table: "auth.one_time_tokens",
 			sql: `delete from auth.one_time_tokens
-			      where ctid in (select ctid from auth.one_time_tokens where updated_at < $1 limit ` + strconv.Itoa(cleanupBatch) + `)`,
+			      where ctid in (select ctid from auth.one_time_tokens where updated_at < $1 limit ` + strconv.Itoa(cleanupBatch) + ` for update skip locked)`,
 			arg: now.Add(-a.cfg.Mailer.OTPExpDuration()),
 		},
 		{
 			// PKCE / OAuth flow states.
 			table: "auth.flow_state",
 			sql: `delete from auth.flow_state
-			      where ctid in (select ctid from auth.flow_state where created_at < $1 limit ` + strconv.Itoa(cleanupBatch) + `)`,
+			      where ctid in (select ctid from auth.flow_state where created_at < $1 limit ` + strconv.Itoa(cleanupBatch) + ` for update skip locked)`,
 			arg: now.Add(-a.cfg.FlowStateExpiry),
 		},
 		{
@@ -158,20 +140,20 @@ func (a *api) cleanupOnce(ctx context.Context) (int64, error) {
 			// and a verifier is useless once its flow state has expired.
 			table: "auth.oauth_client_states",
 			sql: `delete from auth.oauth_client_states
-			      where ctid in (select ctid from auth.oauth_client_states where created_at < $1 limit ` + strconv.Itoa(cleanupBatch) + `)`,
+			      where ctid in (select ctid from auth.oauth_client_states where created_at < $1 limit ` + strconv.Itoa(cleanupBatch) + ` for update skip locked)`,
 			arg: now.Add(-a.cfg.FlowStateExpiry),
 		},
 		{
 			table: "auth.webauthn_challenges",
 			sql: `delete from auth.webauthn_challenges
-			      where ctid in (select ctid from auth.webauthn_challenges where expires_at < $1 limit ` + strconv.Itoa(cleanupBatch) + `)`,
+			      where ctid in (select ctid from auth.webauthn_challenges where expires_at < $1 limit ` + strconv.Itoa(cleanupBatch) + ` for update skip locked)`,
 			arg: now,
 		},
 		{
 			table: "auth.oauth_authorizations",
 			sql: `update auth.oauth_authorizations set status = 'expired'
 			      where id in (select id from auth.oauth_authorizations
-			                   where status = 'pending' and expires_at < $1 limit ` + strconv.Itoa(cleanupBatch) + `)`,
+			                   where status = 'pending' and expires_at < $1 limit ` + strconv.Itoa(cleanupBatch) + ` for update skip locked)`,
 			arg: now,
 		},
 	}

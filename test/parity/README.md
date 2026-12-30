@@ -135,7 +135,7 @@ docker run -d --name gotrue --network <net> -p 9999:9999 \
 
 ### GoTrue — from source (fallback if the image cannot be pulled)
 
-`go.mod` requires **Go 1.26.8**. Migrations still run as a separate step.
+`go.mod` requires **Go 1.27.5**. Migrations still run as a separate step.
 
 ```bash
 git clone https://github.com/supabase/auth && cd auth

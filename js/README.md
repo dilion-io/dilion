@@ -10,7 +10,7 @@ pnpm typecheck
 DILION_OPAQUE_GO_INTEROP=1 pnpm test
 ~~~
 
-Node 22+, pnpm 10.27.0 and Go 1.26.8+ (for the optional interoperability test).
+Node 22+, pnpm 10.27.0 and Go 1.27.5+ (for the optional interoperability test).
 Run build before typecheck: compatibility fixtures also consume the package's
 published ESM and CommonJS declaration entry points.
 

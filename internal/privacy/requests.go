@@ -201,6 +201,9 @@ func (e *Engine) CreateRequest(ctx context.Context, in CreateRequestInput) (*Req
 		}
 	}
 
+	if req.Type == RequestDeletion && req.Status == StatusRequested {
+		e.wake.maintenance(req.ScheduledAt.Sub(now))
+	}
 	if in.Type == RequestExport {
 		// TODO(wave2): no export pipeline yet — the request is recorded but no
 		// worker will fulfil it (PLAN.md §6).

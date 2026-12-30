@@ -125,6 +125,11 @@ type Deps struct {
 	// (dilion.WithoutAdminMFA). Development only.
 	AdminMFADisabled bool
 
+	// OutboxWritten is called after a transaction that wrote a privacy outbox
+	// event has committed, with the instance on ctx, so the event need not wait
+	// for the next poll. Optional.
+	OutboxWritten func(ctx context.Context)
+
 	// Settings sets each instance's site URL and redirect allow list
 	// (ports.AuthSettingsSource). Optional; without it every instance uses
 	// Config's.
@@ -165,6 +170,7 @@ type api struct {
 
 	adminMFADisabled bool
 	siteCache        sync.Map
+	outboxWritten    func(context.Context)
 
 	// outbound is the networks guarded outbound calls may reach besides the
 	// public internet (Deps.OutboundNetworks).
@@ -207,6 +213,7 @@ func newAPI(d Deps) *api {
 		providers:        d.Providers,
 		oauthClients:     d.OAuthClients,
 		siteSource:       d.Settings,
+		outboxWritten:    d.OutboxWritten,
 		adminMFADisabled: d.AdminMFADisabled,
 		clock:            d.Clock,
 	}
@@ -346,12 +353,11 @@ func Register(r chi.Router, d Deps) *Mount {
 // the package that live outside the request path.
 type Mount struct{ a *api }
 
-// RunCleanup runs the periodic deletion of expired auth rows until ctx is
-// cancelled (cleanup.go). It is a no-op when Config.CleanupEnabled is false, and
-// it operates on the database of the instance selected on ctx
-// (ports.ContextWithInstance), so a multi-instance deployment starts one worker
-// per instance.
-func (m *Mount) RunCleanup(ctx context.Context) { m.a.RunCleanup(ctx) }
+// Cleanup deletes one batch of expired auth rows (cleanup.go) from the database
+// of the instance selected on ctx, and reports how many rows went. When to call
+// it — Config.CleanupEnabled and Config.CleanupInterval — is the caller's
+// business.
+func (m *Mount) Cleanup(ctx context.Context) (int64, error) { return m.a.cleanup(ctx) }
 
 // Config returns the configuration this mount was built with.
 func (m *Mount) Config() *Config { return m.a.cfg }

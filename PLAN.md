@@ -4,7 +4,7 @@
 
 ## 1. 기술 스택 / 리포 구조
 
-- Go 1.26, go-chi v5, huma v2, pgx v5, Postgres 16 (로컬 dev DB: `dilion_dev`)
+- Go 1.27, go-chi v5, huma v2, pgx v5, Postgres 16 (로컬 dev DB: `dilion_dev`)
 - 모듈: `github.com/dilion-io/dilion`
 - **API 표면 2종:**
   - `/auth/v1/*` — Supabase Auth 호환. **huma를 쓰지 않고 chi에 직접 구현** (upstream JSON 계약을 바이트 수준으로 따라야 하므로). OpenAPI 계약은 upstream openapi.yaml.

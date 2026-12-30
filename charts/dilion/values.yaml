@@ -17,9 +17,9 @@ imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
-# Every replica runs the privacy workers too; they coordinate through Postgres
-# locks, so more replicas are safe but each adds polling load (see
-# DILION_PRIVACY_POLL_INTERVAL).
+# Every replica runs the privacy workers too. Work is claimed in Postgres, so
+# more replicas are safe; without open work each visits the database only once
+# per DILION_PRIVACY_IDLE_INTERVAL.
 replicaCount: 2
 
 # ---- secrets ----
@@ -65,6 +65,7 @@ config:
   # DILION_AUTH_URI_ALLOW_LIST: https://app.example.com/**
   # DILION_AUTH_JWT_ISSUER: https://auth.example.com/auth/v1
   # DILION_PRIVACY_POLL_INTERVAL: 30s
+  # DILION_PRIVACY_IDLE_INTERVAL: 1h
 
 # Extra env entries in Kubernetes form, for valueFrom and friends.
 extraEnv: []

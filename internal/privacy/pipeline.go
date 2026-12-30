@@ -15,10 +15,6 @@ import (
 	"github.com/dilion-io/dilion/ports"
 )
 
-// advisoryLockNS namespaces the per-request advisory lock so several engine
-// instances can poll the same database without racing on one request.
-const advisoryLockNS = 3345
-
 // maxRequestsPerTick bounds one pipeline pass.
 const maxRequestsPerTick = 20
 
@@ -85,41 +81,13 @@ func (e *Engine) runPipelineOnce(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := e.withRequestLock(ctx, id, func(ctx context.Context) error {
+		if err := e.withRequestLease(ctx, id, func(ctx context.Context) error {
 			return e.processRequest(ctx, id)
 		}); err != nil {
 			e.log.Error("erasure request failed", "request_id", id, "err", err)
 		}
 	}
 	return nil
-}
-
-func (e *Engine) withRequestLock(ctx context.Context, requestID string, fn func(context.Context) error) error {
-	conn, err := e.pool.Acquire(ctx)
-	if err != nil {
-		return fmt.Errorf("privacy: acquire conn: %w", err)
-	}
-	defer conn.Release()
-
-	var got bool
-	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-		advisoryLockNS, requestID).Scan(&got); err != nil {
-		return fmt.Errorf("privacy: advisory lock: %w", err)
-	}
-	if !got {
-		return nil // another runner owns this request
-	}
-	defer func() {
-		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if _, err := conn.Exec(unlockCtx, `select pg_advisory_unlock($1, hashtext($2))`,
-			advisoryLockNS, requestID); err != nil {
-			e.log.Warn("advisory unlock failed", "request_id", requestID, "err", err)
-			// Never return a connection with an uncertain session lock to the pool.
-			_ = conn.Conn().Close(unlockCtx)
-		}
-	}()
-	return fn(ctx)
 }
 
 // processRequest runs the erasure pipeline for one request. Every step is
@@ -426,12 +394,14 @@ func (e *Engine) stepExternalSystem(ctx context.Context, rc *runCtx, _ ErasureAc
 	}
 
 	for _, dst := range destIDs {
-		if _, err := e.pool.Exec(ctx, `insert into dilion_privacy.tasks
+		if tag, err := e.pool.Exec(ctx, `insert into dilion_privacy.tasks
 			(id, request_id, user_id, destination_id, action, status, created_at, next_attempt_at)
 			values ($1,$2,$3::uuid,$4,$5,'pending',$6,$6)
 			on conflict (request_id, destination_id) do nothing`,
 			httpapi.NewID("tsk"), rc.RequestID, rc.UserID, dst, TaskActionDelete, e.now()); err != nil {
 			return "", false, fmt.Errorf("task fan-out: %w", err)
+		} else if tag.RowsAffected() > 0 {
+			e.wake.deliveries(0)
 		}
 	}
 
