@@ -661,6 +661,12 @@ func (a *api) removeUnconfirmedIdentities(ctx context.Context, tx querier, u *Us
 	}
 	set := map[string]any{"raw_user_meta_data": identityData}
 	if identity.Provider != ProviderEmail && identity.Provider != "phone" {
+		// The OPAQUE record too: it is a password like any other, and the trigger
+		// that drops it does not fire for an account whose encrypted_password was
+		// NULL to begin with.
+		if _, err := clearUnconfirmedPassword(ctx, tx, u.ID, now); err != nil {
+			return nil, internalServerError("Error updating user").withInternal(err)
+		}
 		set["encrypted_password"] = nil
 	}
 	updated, err := updateUserFields(ctx, tx, u.ID, now, set)

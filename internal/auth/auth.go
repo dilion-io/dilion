@@ -326,11 +326,10 @@ func Register(r chi.Router, d Deps) *Mount {
 	r.Post("/signup", a.handle(a.signup))
 	r.Post("/token", a.handle(a.token))
 
-	r.Group(func(r chi.Router) {
-		r.Use(a.requireAuthenticationForClients)
-		r.Get("/user", a.handle(a.getUser))
-		r.Post("/logout", a.handle(a.logout))
-	})
+	r.With(a.requireAuthenticationForClients).Get("/user", a.handle(a.getUser))
+	// Not for clients: signing out is account-wide by default, so an
+	// application holding a few scopes could end every session of the user.
+	r.With(a.requireAuthentication).Post("/logout", a.handle(a.logout))
 	r.With(a.requireAuthentication, a.limit(LimiterUser)).Put("/user", a.handle(a.updateUser))
 
 	r.Route("/admin/users", func(r chi.Router) {
@@ -482,7 +481,7 @@ func (a *api) requireAuthentication(next http.Handler) http.Handler {
 
 // requireAuthenticationForClients is requireAuthentication that also admits
 // an OAuth application's token, for the few routes such a token exists for:
-// reading the user (GET /user, /oauth/userinfo) and signing out.
+// reading the user (GET /user, /oauth/userinfo).
 func (a *api) requireAuthenticationForClients(next http.Handler) http.Handler {
 	return a.authenticate(next, true)
 }

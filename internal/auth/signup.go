@@ -146,6 +146,7 @@ func (a *api) signup(w http.ResponseWriter, r *http.Request) error {
 		session   *AccessTokenResponse
 		created   bool
 		sanitized *User
+		blocked   bool
 	)
 
 	var sendErr error
@@ -172,7 +173,12 @@ func (a *api) signup(w http.ResponseWriter, r *http.Request) error {
 			// Signup repeated while confirmation is still pending: upstream
 			// does NOT touch the existing row (the caller has not proven they
 			// own the address) and just re-sends the confirmation.
+			//
+			// If the account is confirmed through its PHONE it is somebody's live
+			// account: the caller, who proved nothing, gets neither a session nor a
+			// look at it (upstream blockUserSession).
 			user = existing
+			blocked = existing.PhoneConfirmedAt != nil
 
 		default:
 			var cerr error
@@ -235,6 +241,9 @@ func (a *api) signup(w http.ResponseWriter, r *http.Request) error {
 		user.Identities = ids
 
 		if a.cfg.Mailer.Autoconfirm {
+			if blocked {
+				return nil
+			}
 			session, err = a.grantSession(ctx, tx, user, r, "password")
 			return err
 		}
@@ -263,6 +272,11 @@ func (a *api) signup(w http.ResponseWriter, r *http.Request) error {
 		sendErr = err
 	}
 
+	if blocked {
+		// Built from the request alone: anything else would describe the real
+		// account.
+		sanitized = sanitizedSignupUser(params, aud, now)
+	}
 	if sanitized != nil {
 		return sendJSON(w, http.StatusOK, sanitized)
 	}
@@ -380,6 +394,7 @@ func (a *api) signupWithPhone(w http.ResponseWriter, r *http.Request, params *Si
 		session   *AccessTokenResponse
 		created   bool
 		sanitized *User
+		blocked   bool
 	)
 
 	var sendErr error
@@ -401,7 +416,11 @@ func (a *api) signupWithPhone(w http.ResponseWriter, r *http.Request, params *Si
 			// Signup repeated while confirmation is still pending: upstream
 			// leaves the row untouched (the caller has not proven the number is
 			// theirs) and just re-sends the OTP.
+			//
+			// If the account is confirmed through its EMAIL it is somebody's live
+			// account; see the email path.
 			user = existing
+			blocked = existing.EmailConfirmedAt != nil
 
 		default:
 			// before_user_created (external hook): may reject before the row is
@@ -436,6 +455,9 @@ func (a *api) signupWithPhone(w http.ResponseWriter, r *http.Request, params *Si
 		user.Identities = ids
 
 		if a.cfg.SMS.Autoconfirm {
+			if blocked {
+				return nil
+			}
 			// A pre-existing unconfirmed row (a signup that was abandoned while
 			// autoconfirm was off) is confirmed now, upstream's ConfirmPhone.
 			if user.PhoneConfirmedAt == nil {
@@ -466,6 +488,11 @@ func (a *api) signupWithPhone(w http.ResponseWriter, r *http.Request, params *Si
 		sendErr = err
 	}
 
+	if blocked {
+		// Built from the request alone: anything else would describe the real
+		// account.
+		sanitized = sanitizedPhoneSignupUser(params, aud, now)
+	}
 	if sanitized != nil {
 		return sendJSON(w, http.StatusOK, sanitized)
 	}
