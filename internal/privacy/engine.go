@@ -10,7 +10,9 @@
 //	tasks.go       webhook/connector delivery with HMAC signing (§3.2)
 //	outbox.go      transactional outbox dispatcher (§2.5)
 //	retention.go   retention scanner (§2.8)
-//	workers.go     pollers
+//	workers.go     Maintain and Deliver, the scheduler's entry points
+//	lease.go       per-request leases shared by all replicas
+//	db.go          pool resolution
 package privacy
 
 import (
@@ -53,7 +55,12 @@ const subjectMutationLockNS = 3346
 // instance-scoped: one Engine serves exactly one instance (one database), and
 // internal/instances constructs one Engine per instance id.
 type EngineDeps struct {
+	// Pool is a fixed database. Pools, when set, takes precedence and is asked
+	// before every statement, so the pool behind an instance may be replaced
+	// while the engine is alive. KMS must follow the same rule if it keeps a
+	// pool of its own (instances.Registry wraps it).
 	Pool       *pgxpool.Pool
+	Pools      PoolFunc
 	KMS        ports.KMS
 	Hooks      *hooks.Registry
 	Clock      ports.Clock
@@ -83,10 +90,18 @@ type EngineDeps struct {
 	// Logger receives the engine's logs, each naming this engine's instance.
 	// nil means slog.Default().
 	Logger *slog.Logger
-	// PollInterval and RetentionInterval pace RunWorkers; zero means
-	// DefaultPollInterval and DefaultRetentionInterval.
+	// PollInterval, IdleInterval and RetentionInterval pace Maintain and
+	// Deliver; zero means DefaultPollInterval, DefaultIdleInterval and
+	// DefaultRetentionInterval.
 	PollInterval      time.Duration
+	IdleInterval      time.Duration
 	RetentionInterval time.Duration
+	// WakeMaintenance and WakeDeliveries ask whoever schedules Maintain and
+	// Deliver to run them no later than after the given delay, because this
+	// engine just wrote work for them. nil means nobody listens; the work is
+	// then found by the next visit.
+	WakeMaintenance func(after time.Duration)
+	WakeDeliveries  func(after time.Duration)
 	// Metrics records worker ticks and delivery outcomes; nil records
 	// nothing. It is shared by every instance's engine, so nothing it records
 	// names the instance.
@@ -96,9 +111,12 @@ type EngineDeps struct {
 // Engine implements Service.
 type Engine struct {
 	pollInterval      time.Duration
+	idleInterval      time.Duration
 	retentionInterval time.Duration
+	nextRetention     time.Time // zero until the first Maintain; used by it alone
+	wake              wakers
 
-	pool            *pgxpool.Pool
+	pool            PoolFunc
 	kms             ports.KMS
 	hooks           *hooks.Registry
 	clock           ports.Clock
@@ -121,8 +139,11 @@ var _ Service = (*Engine)(nil)
 // NewEngine validates dependencies and loads/validates the policy data.
 // Invalid policy data is a startup failure (§2.8).
 func NewEngine(d EngineDeps) (*Engine, error) {
-	if d.Pool == nil {
-		return nil, errors.New("privacy: EngineDeps.Pool is required")
+	if d.Pools == nil {
+		if d.Pool == nil {
+			return nil, errors.New("privacy: EngineDeps.Pool or Pools is required")
+		}
+		d.Pools = StaticPool(d.Pool)
 	}
 	if d.KMS == nil {
 		return nil, errors.New("privacy: EngineDeps.KMS is required")
@@ -152,7 +173,8 @@ func NewEngine(d EngineDeps) (*Engine, error) {
 		logInstance = ports.DefaultInstanceID
 	}
 	e := &Engine{
-		pool:           d.Pool,
+		pool:           d.Pools,
+		wake:           wakers{d.WakeMaintenance, d.WakeDeliveries},
 		kms:            d.KMS,
 		hooks:          d.Hooks,
 		clock:          d.Clock,
@@ -171,10 +193,15 @@ func NewEngine(d EngineDeps) (*Engine, error) {
 	if e.clock == nil {
 		e.clock = ports.SystemClock{}
 	}
-	e.pollInterval, e.retentionInterval = d.PollInterval, d.RetentionInterval
+	e.pollInterval, e.idleInterval, e.retentionInterval = d.PollInterval, d.IdleInterval, d.RetentionInterval
 	if e.pollInterval <= 0 {
 		e.pollInterval = DefaultPollInterval
 	}
+	if e.idleInterval <= 0 {
+		e.idleInterval = DefaultIdleInterval
+	}
+	// An idle visit is never more frequent than a busy one.
+	e.idleInterval = max(e.idleInterval, e.pollInterval)
 	if e.retentionInterval <= 0 {
 		e.retentionInterval = DefaultRetentionInterval
 	}

@@ -76,8 +76,8 @@ func scrape(t *testing.T, h http.Handler) string {
 	return rec.Body.String()
 }
 
-// Requests through Handler land in MetricsHandler's exposition, and every
-// instance's pool is reported under its own label.
+// Requests through Handler land in MetricsHandler's exposition, and the pool of
+// every instance in use is reported under its own label.
 func TestServerMetrics(t *testing.T) {
 	srv := newMetricsTestServer(t)
 
@@ -87,6 +87,16 @@ func TestServerMetrics(t *testing.T) {
 		t.Fatalf("/healthz = %d", rec.Code)
 	}
 
+	// A pool is reported once this process uses it. The scrape itself must not
+	// ask the resolver, which would reopen the pools of idle instances.
+	if body := scrape(t, srv.MetricsHandler()); strings.Contains(body, "instance_id=") {
+		t.Error("a scrape resolved the pools of unused instances")
+	}
+	for _, id := range []string{"ws-a", "ws-b"} {
+		if _, err := srv.PoolFor(ports.ContextWithInstance(t.Context(), id)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	body := scrape(t, srv.MetricsHandler())
 	for _, want := range []string{
 		`dilion_http_requests_total{code="200",method="GET",route="/healthz"} 1`,

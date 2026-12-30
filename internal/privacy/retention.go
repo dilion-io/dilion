@@ -90,6 +90,7 @@ func (e *Engine) sweepAuditLog(ctx context.Context, ids []string, now time.Time,
 		with old as (
 			select event_id from dilion_audit.events where created_at < $1
 			order by created_at limit $2
+			for update skip locked -- another replica may be sweeping too
 		), subjects as (
 			delete from dilion_audit.subjects where event_id in (select event_id from old)
 		)

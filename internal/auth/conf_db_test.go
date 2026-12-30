@@ -300,18 +300,4 @@ func TestCleanupDeletesExpiredRows(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Errorf("cleanup broke a live session: %d %s", rec.Code, rec.Body.String())
 	}
-
-	// RunCleanup honours CleanupEnabled=false by returning immediately.
-	off := testConfig()
-	off.CleanupEnabled = false
-	done := make(chan struct{})
-	go func() {
-		newAPI(Deps{Pool: env.pool, Tokens: env.tokens, Config: off}).RunCleanup(context.Background())
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Error("RunCleanup did not return with cleanup disabled")
-	}
 }

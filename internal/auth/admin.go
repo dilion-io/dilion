@@ -583,6 +583,10 @@ func (a *api) adminDeleteUser(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
+	if a.outboxWritten != nil {
+		a.outboxWritten(ctx)
+	}
+
 	// Emitted only after the transaction committed: the outbox row and the
 	// account deletion are the source of truth, and a fail-open audit sink must
 	// never be able to roll back an erasure.

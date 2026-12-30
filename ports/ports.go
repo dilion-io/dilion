@@ -180,6 +180,10 @@ type ConnectorReceipt struct {
 	CompletedAt time.Time
 }
 
+// Connector deletes a person's data in an external system. Delivery is at least
+// once — a worker may die between the call and recording its receipt — so
+// Execute must be idempotent per TaskID. ctx ends after eight minutes, and when
+// the server shuts down; the task is then attempted again.
 type Connector interface {
 	Execute(ctx context.Context, t ConnectorTask) (ConnectorReceipt, error)
 }
@@ -201,8 +205,12 @@ const DefaultInstanceID = "default"
 // token minted for one instance is rejected by every other one, including
 // third-party verifiers such as PostgREST that trust that instance's JWKS.
 //
-// Results for the same instanceID should be stable; Dilion may cache
-// per-instance resources (engines, workers, token services) keyed by instanceID.
+// Pool is asked on every use and never cached, so it must be cheap, and may
+// return a different pool over time: an embedder with many instances closes the
+// pools of idle ones, and opens them again when asked. Closing a pool fails the
+// statements that are about to use it, so close one only after it has gone
+// unused for a while. KMS is asked again whenever Pool returns another pool.
+// The other results are cached per instance until dilion.Server.RemoveInstance.
 type InstanceResolver interface {
 	Pool(ctx context.Context, instanceID string) (*pgxpool.Pool, error)
 	KMS(ctx context.Context, instanceID string) (KMS, error)

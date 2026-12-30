@@ -249,6 +249,9 @@ func (e *Engine) UpdateConsent(ctx context.Context, userID string, ch ConsentCha
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("privacy: consent commit: %w", err)
 	}
+	if nextDue != nil {
+		e.wake.maintenance(nextDue.Sub(now))
+	}
 
 	if err := e.runHook(ctx, ports.ConsentChanged, map[string]any{
 		"user_id": uid, "purpose": ch.Purpose,
@@ -323,9 +326,18 @@ type reconfirmCandidate struct {
 // scanReconfirmDue appends a RECONFIRM_NOTICE ledger entry and an outbox event
 // for every granted purpose whose reconfirm period has elapsed.
 func (e *Engine) scanReconfirmDue(ctx context.Context) error {
+	_, err := e.scanReconfirm(ctx)
+	return err
+}
+
+// scanReconfirm is scanReconfirmDue, reporting whether another pass should
+// follow soon: notices were due, or the schedule rotation is not through the
+// table yet.
+func (e *Engine) scanReconfirm(ctx context.Context) (more bool, err error) {
 	batch := e.policies.RetentionBatchSize
-	if err := e.reconcileConsentSchedules(ctx, batch); err != nil {
-		return err
+	more, err = e.reconcileConsentSchedules(ctx, batch)
+	if err != nil {
+		return true, err
 	}
 	const q = `select cs.user_id::text, cs.purpose, cs.updated_at, cs.policy_version,
 		cs.last_notice_at, cs.scheduled_policy_id
@@ -343,19 +355,19 @@ func (e *Engine) scanReconfirmDue(ctx context.Context) error {
 	rows, err := e.pool.Query(ctx, q, e.policyRevision,
 		e.policies.DefaultPolicy, now, batch)
 	if err != nil {
-		return fmt.Errorf("privacy: reconfirm scan: %w", err)
+		return true, fmt.Errorf("privacy: reconfirm scan: %w", err)
 	}
 	defer rows.Close()
 	var candidates []reconfirmCandidate
 	for rows.Next() {
 		var c reconfirmCandidate
 		if err := rows.Scan(&c.UserID, &c.Purpose, &c.GrantedAt, &c.Version, &c.NoticedAt, &c.PolicyID); err != nil {
-			return fmt.Errorf("privacy: reconfirm scan: %w", err)
+			return true, fmt.Errorf("privacy: reconfirm scan: %w", err)
 		}
 		candidates = append(candidates, c)
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("privacy: reconfirm scan: %w", err)
+		return true, fmt.Errorf("privacy: reconfirm scan: %w", err)
 	}
 	rows.Close()
 	for _, c := range candidates {
@@ -365,13 +377,14 @@ func (e *Engine) scanReconfirmDue(ctx context.Context) error {
 			continue
 		}
 	}
-	return nil
+	return more || len(candidates) > 0, nil
 }
 
 // reconcileConsentSchedules refreshes a bounded set of new/backfilled/stale
 // projection rows. Once refreshed, normal scans use the partial due-date index
 // and never walk the append-only ledger.
-func (e *Engine) reconcileConsentSchedules(ctx context.Context, batch int) error {
+// It reports whether the rotation has rows left to look at.
+func (e *Engine) reconcileConsentSchedules(ctx context.Context, batch int) (more bool, err error) {
 	// Rotate a keyset cursor over at most batch state rows. Filtering all stale
 	// revisions with an OR/join before LIMIT would scan the entire table on
 	// every idle tick, even though only a bounded number of rows is returned.
@@ -392,7 +405,7 @@ func (e *Engine) reconcileConsentSchedules(ctx context.Context, batch int) error
 	q += ` order by cs.user_id, cs.purpose limit $3`
 	rows, err := e.pool.Query(ctx, q, args...)
 	if err != nil {
-		return fmt.Errorf("privacy: consent schedule scan: %w", err)
+		return true, fmt.Errorf("privacy: consent schedule scan: %w", err)
 	}
 	type scheduleCandidate struct {
 		reconfirmCandidate
@@ -404,13 +417,13 @@ func (e *Engine) reconcileConsentSchedules(ctx context.Context, batch int) error
 		var c scheduleCandidate
 		if err := rows.Scan(&c.UserID, &c.Purpose, &c.GrantedAt, &c.Version, &c.NoticedAt, &c.PolicyID, &c.granted, &c.current); err != nil {
 			rows.Close()
-			return fmt.Errorf("privacy: consent schedule scan: %w", err)
+			return true, fmt.Errorf("privacy: consent schedule scan: %w", err)
 		}
 		candidates = append(candidates, c)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("privacy: consent schedule scan: %w", err)
+		return true, fmt.Errorf("privacy: consent schedule scan: %w", err)
 	}
 	for _, c := range candidates {
 		if c.current != nil && *c.current {
@@ -431,7 +444,7 @@ func (e *Engine) reconcileConsentSchedules(ctx context.Context, batch int) error
 			  and updated_at = $6 and last_notice_at is not distinct from $7`,
 			nextDue, c.PolicyID, e.policyRevision, c.UserID,
 			c.Purpose, c.GrantedAt, c.NoticedAt); err != nil {
-			return fmt.Errorf("privacy: refresh consent schedule: %w", err)
+			return true, fmt.Errorf("privacy: refresh consent schedule: %w", err)
 		}
 	}
 	if len(candidates) < batch {
@@ -440,7 +453,7 @@ func (e *Engine) reconcileConsentSchedules(ctx context.Context, batch int) error
 		last := candidates[len(candidates)-1]
 		e.scheduleUser, e.schedulePurpose = last.UserID, last.Purpose
 	}
-	return nil
+	return e.scheduleUser != "", nil
 }
 
 func (e *Engine) emitReconfirmNotice(ctx context.Context, c reconfirmCandidate, now time.Time) (bool, error) {

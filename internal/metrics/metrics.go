@@ -227,7 +227,7 @@ var (
 	poolAcquireWait = prometheus.NewDesc(namespace+"_db_pool_acquire_wait_seconds_total",
 		"Total time spent waiting for a connection from the pool.", poolLabels, nil)
 	poolScrapeErrors = prometheus.NewDesc(namespace+"_db_pool_scrape_error",
-		"1 when the instance list or a pool could not be resolved during this scrape.", nil, nil)
+		"1 when the instance list could not be resolved during this scrape.", nil, nil)
 )
 
 type poolCollector struct{ src PoolSource }

@@ -51,7 +51,6 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
-	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -143,9 +142,10 @@ type config struct {
 	clock            ports.Clock
 	log              *slog.Logger
 
-	// privacyPoll and privacyRetention pace the privacy workers
-	// (WithPrivacyWorkerIntervals).
-	privacyPoll, privacyRetention time.Duration
+	// privacyPoll, privacyIdle and privacyRetention pace the background work
+	// (WithPrivacyWorkerIntervals, WithPrivacyIdleInterval).
+	privacyPoll, privacyIdle, privacyRetention time.Duration
+	workerConcurrency                          int
 
 	adminMFADisabled bool
 }
@@ -243,8 +243,9 @@ func WithPIIFieldsYAML(b []byte) Option {
 // WithPIIFieldsYAML are wrapped in a static resolver under
 // ports.DefaultInstanceID and nothing else changes.
 //
-// A resolver must return stable results per instance id: constructed
-// per-instance objects are cached for the lifetime of the server.
+// The resolver may replace an instance's pool at any time — close idle ones,
+// move an instance to another server: Pool is asked on every use. What else it
+// returns for an instance is cached until RemoveInstance.
 func WithInstanceResolver(r ports.InstanceResolver) Option {
 	return func(c *config) { c.resolver = r }
 }
@@ -298,14 +299,36 @@ func WithOutboundNetworks(spec string) Option {
 	return func(c *config) { c.outboundNetworks = spec }
 }
 
-// WithPrivacyWorkerIntervals sets how often every instance's privacy workers
-// poll: poll for the outbox, erasure pipeline, delivery tasks and consent
-// reconfirmation, retention for the retention scanner. Zero keeps a default
+// WithPrivacyWorkerIntervals paces the privacy workers. poll is how often an
+// instance is visited while it has open work: unpublished outbox events, due
+// erasures, consent notices to send. An instance without any is left alone
+// until something falls due (see WithPrivacyIdleInterval). retention is how
+// often the retention scanner runs. Zero keeps a default
 // (privacy.DefaultPollInterval, 30s, and privacy.DefaultRetentionInterval,
-// 1h). Each instance's engine polls on its own in every process, so a short
-// interval multiplies by instances and replicas.
+// 1h).
 func WithPrivacyWorkerIntervals(poll, retention time.Duration) Option {
 	return func(c *config) { c.privacyPoll, c.privacyRetention = poll, retention }
+}
+
+// WithPrivacyIdleInterval sets the longest an instance without open work goes
+// unvisited (default privacy.DefaultIdleInterval, 1h). Work created through
+// this server is acted on without waiting for it; the interval bounds how long
+// work goes unnoticed that another replica left behind when it died, or that
+// was written to the database by hand.
+//
+// An idle instance needs no database connection between visits, provided its
+// pool lets go of it: set MaxConnIdleTime (pgxpool, default 30m) well below
+// this interval.
+func WithPrivacyIdleInterval(d time.Duration) Option {
+	return func(c *config) { c.privacyIdle = d }
+}
+
+// WithWorkerConcurrency caps how many instances this process does background
+// work for at the same time (default 16): n for maintenance and another n for
+// webhook and connector deliveries. It bounds the connections background work
+// opens, whatever the number of instances.
+func WithWorkerConcurrency(n int) Option {
+	return func(c *config) { c.workerConcurrency = n }
 }
 
 // WithAuthSettingsSource sets, per instance, the parts of the /auth/v1
@@ -416,6 +439,7 @@ type Server struct {
 	authz     ports.Authorizer
 	audit     ports.AuditSink
 	metrics   *metrics.Metrics
+	workers   *workers
 
 	trustedProxies   netguard.Networks
 	outboundNetworks netguard.Networks
@@ -593,6 +617,7 @@ func NewServer(opts ...Option) (*Server, error) {
 				Issuer: authCfg.JWT.Issuer,
 			}, cfg.policyYAML, cfg.piiFieldsYAML)
 	}
+	s.workers = newWorkers(s)
 	registry, err := instances.New(instances.Config{
 		Resolver:     resolver,
 		AuthConfig:   authCfg,
@@ -604,7 +629,10 @@ func NewServer(opts ...Option) (*Server, error) {
 		// Privacy webhook destinations reach these private networks.
 		OutboundNetworks:  s.outboundNetworks,
 		PollInterval:      cfg.privacyPoll,
+		IdleInterval:      cfg.privacyIdle,
 		RetentionInterval: cfg.privacyRetention,
+		WakeMaintenance:   s.workers.maintenance.Wake,
+		WakeDeliveries:    s.workers.deliveries.Wake,
 		Metrics:           s.metrics,
 	})
 	if err != nil {
@@ -690,6 +718,10 @@ func (s *Server) buildRouter() *chi.Mux {
 			// instance database (WithProviderSource, WithOAuthClientResolver).
 			Providers:    s.cfg.providers,
 			OAuthClients: s.cfg.oauthClients,
+			// A deleted account's erasure starts without waiting for a poll.
+			OutboxWritten: func(ctx context.Context) {
+				s.workers.maintenance.Wake(instances.Current(ctx), 0)
+			},
 			// Per-instance site URL and redirect allow list.
 			Settings: s.cfg.authSettings,
 			// Admin user tokens need aal2 unless WithoutAdminMFA.
@@ -744,28 +776,23 @@ func (s *Server) Handler() http.Handler { return s.router }
 // WithMetricsRegistry it serves that whole registry.
 func (s *Server) MetricsHandler() http.Handler { return s.metrics.Handler() }
 
-// metricsPools resolves the pool of every listed instance for the
-// dilion_db_pool_* gauges. It runs per scrape; a resolver already answers
-// Pool on every request, so it is expected to be cheap.
+// metricsPools reports the pools of the listed instances for the
+// dilion_db_pool_* gauges. It runs per scrape and takes the pools this process
+// has been using rather than asking the resolver for each: that would reopen
+// the ones the embedder closed for being idle, every time.
 func (s *Server) metricsPools(ctx context.Context) (map[string]*pgxpool.Pool, error) {
 	ids, err := s.instances.List(ctx)
 	if err != nil {
 		return nil, err
 	}
-	pools := make(map[string]*pgxpool.Pool, len(ids))
-	var firstErr error
+	known := s.instances.KnownPools()
+	pools := make(map[string]*pgxpool.Pool, len(known))
 	for _, id := range ids {
-		p, err := s.instances.PoolFor(ctx, id)
-		if err != nil {
-			// One unresolvable instance must not blank the others.
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
+		if p, ok := known[id]; ok {
+			pools[id] = p
 		}
-		pools[id] = p
 	}
-	return pools, firstErr
+	return pools, nil
 }
 
 // buildVersion names the Dilion module this binary was built from: the
@@ -826,7 +853,7 @@ func (s *Server) PoolFor(ctx context.Context) (*pgxpool.Pool, error) {
 //
 // The instance does not have to appear in List yet — only Pool has to resolve
 // it — so a resolver may publish an instance to List only once its schema is in
-// place. Background workers need no separate step either: Start re-scans the
+// place. Background work needs no separate step either: Start re-scans the
 // instance list periodically and picks the instance up on its own.
 func (s *Server) MigrateInstance(ctx context.Context, id string) error {
 	pool, err := s.instances.PoolFor(ctx, id)
@@ -886,7 +913,7 @@ func (s *Server) Start(ctx context.Context) error {
 	workersDone := make(chan struct{})
 	go func() {
 		defer close(workersDone)
-		s.runWorkers(ctx)
+		s.workers.run(ctx)
 	}()
 
 	// Either listener dying ends Start: a deployment whose metrics vanish
@@ -928,80 +955,25 @@ func (s *Server) Start(ctx context.Context) error {
 	return err
 }
 
-// instanceRescanInterval is how often Start looks for instances that appeared
-// after boot.
-const instanceRescanInterval = 60 * time.Second
-
-// runWorkers runs the compliance background workers of every instance until ctx
-// is cancelled. The instance list is re-scanned periodically so instances added
-// to a dynamic resolver after boot get their workers.
+// RemoveInstance ends this process's involvement with an instance: it stops the
+// instance's background work, waits until none of it is running, and drops the
+// cached engine and token service. Call it on every replica before dropping an
+// instance's database, or to have changed JWT keys, policies or PII field
+// definitions take effect without a restart; the next request that selects the
+// instance builds everything anew.
 //
-// Known limitation: an instance that disappears from List keeps its workers
-// running (they are only stopped by ctx). Removing an instance from a live
-// deployment therefore needs a restart; the disappearance is logged.
-func (s *Server) runWorkers(ctx context.Context) {
-	var wg sync.WaitGroup
-	defer wg.Wait()
-
-	started := map[string]bool{}
-	gone := map[string]bool{}
-	scan := func() {
-		ids, err := s.instances.List(ctx)
-		if err != nil {
-			s.log.Error("dilion: listing instances for workers failed", "error", err)
-			return
-		}
-		seen := make(map[string]bool, len(ids))
-		for _, id := range ids {
-			seen[id] = true
-			if started[id] {
-				continue
-			}
-			ictx := ports.ContextWithInstance(ctx, id)
-			engine, err := s.instances.EngineFor(ictx, id)
-			if err != nil {
-				s.log.Error("dilion: starting workers failed", "instance", id, "error", err)
-				continue
-			}
-			started[id] = true
-			wg.Add(1)
-			go func(id string) {
-				defer wg.Done()
-				s.log.Info("dilion: privacy workers started", "instance", id)
-				engine.RunWorkers(ictx)
-			}(id)
-
-			// Expired auth rows (sessions, refresh tokens) are cleaned per
-			// instance alongside the privacy engine.
-			if s.authMount != nil {
-				wg.Add(1)
-				go func(id string) {
-					defer wg.Done()
-					s.log.Info("dilion: auth cleanup worker started", "instance", id)
-					s.authMount.RunCleanup(ictx)
-				}(id)
-			}
-		}
-		for id := range started {
-			if !seen[id] && !gone[id] {
-				gone[id] = true
-				s.log.Warn("dilion: instance disappeared from the resolver; "+
-					"its workers keep running until shutdown", "instance", id)
-			}
-		}
-	}
-
-	scan()
-	ticker := time.NewTicker(instanceRescanInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			scan()
-		}
-	}
+// An instance that is to stay gone has to leave the resolver's List first,
+// otherwise the next scan starts its background work again. Without this call,
+// Start notices the missing instance by itself within a minute. The pool stays
+// the embedder's to close.
+//
+// An error means ctx ended first: work of the instance may still be winding
+// down, and its database is not safe to drop yet.
+func (s *Server) RemoveInstance(ctx context.Context, id string) error {
+	s.workers.scanMu.Lock()
+	wait := s.workers.remove(id)
+	s.workers.scanMu.Unlock()
+	return wait(ctx)
 }
 
 // Close releases resources owned by the server (the pool, when NewServer
