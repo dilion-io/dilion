@@ -1,7 +1,7 @@
 package auth
 
 // Database-backed tests for the WebAuthn MFA factor, driven by the in-test
-// software authenticator (passkey_authenticator_test.go). They cover the full
+// software authenticator (internal/webauthntest). They cover the full
 // enrol (options -> finish registration) -> challenge -> verify -> aal2 loop,
 // a wrong-origin rejection, and the enroll gate. The RP is derived from the
 // default SiteURL (http://localhost:5173), so the virtual authenticator uses
@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
+
+	"github.com/dilion-io/dilion/internal/webauthntest"
 )
 
 const (
@@ -98,11 +100,11 @@ func TestMFAWebAuthnEnrollChallengeVerifyProducesAAL2(t *testing.T) {
 		t.Fatalf("enroll type = %q, want webauthn", factor.Type)
 	}
 
-	va := newVirtualAuthenticator(testWebAuthnRPID, testWebAuthnOrigin)
+	va := webauthntest.New(testWebAuthnRPID, testWebAuthnOrigin)
 
 	// ---- registration ceremony (unverified factor) ----------------------
 	ch := env.challengeWebAuthn(t, session.Token, factor.ID)
-	credential := va.createCredential(t, creationOptionsOf(t, ch))
+	credential := va.Create(t, creationOptionsOf(t, ch))
 
 	env.clock.advance(2 * time.Second)
 	rec := env.do(t, http.MethodPost, "/factors/"+factor.ID+"/verify",
@@ -132,7 +134,7 @@ func TestMFAWebAuthnEnrollChallengeVerifyProducesAAL2(t *testing.T) {
 	// ---- login ceremony (verified factor) -------------------------------
 	env.clock.advance(2 * time.Second)
 	ch2 := env.challengeWebAuthn(t, session.Token, factor.ID)
-	assertion := va.getAssertion(t, requestOptionsOf(t, ch2), 1)
+	assertion := va.Assert(t, requestOptionsOf(t, ch2), 1)
 
 	env.clock.advance(2 * time.Second)
 	rec = env.do(t, http.MethodPost, "/factors/"+factor.ID+"/verify",
@@ -153,9 +155,9 @@ func TestMFAWebAuthnWrongOriginRejected(t *testing.T) {
 	session := env.signupUser(t, "mfa-webauthn-origin@dilion.test")
 	factor := env.enrollWebAuthn(t, session.Token, "Security key")
 
-	evil := newVirtualAuthenticator(testWebAuthnRPID, "https://evil.example.com")
+	evil := webauthntest.New(testWebAuthnRPID, "https://evil.example.com")
 	ch := env.challengeWebAuthn(t, session.Token, factor.ID)
-	credential := evil.createCredential(t, creationOptionsOf(t, ch))
+	credential := evil.Create(t, creationOptionsOf(t, ch))
 
 	rec := env.do(t, http.MethodPost, "/factors/"+factor.ID+"/verify",
 		webAuthnVerifyBody(ch.ID, webAuthnFactorTypeCreate, credential), session.Token)
@@ -254,12 +256,12 @@ func TestMFAWebAuthnFactorSerializesAAGUIDAndChallengeData(t *testing.T) {
 		t.Errorf("last_webauthn_challenge_data must be absent before any ceremony; got %v", before)
 	}
 
-	va := newVirtualAuthenticator(testWebAuthnRPID, testWebAuthnOrigin).
-		withAAGUID(t, appleAAGUIDString)
+	va := webauthntest.New(testWebAuthnRPID, testWebAuthnOrigin).
+		WithAAGUID(t, appleAAGUIDString)
 
 	// ---- registration ceremony ------------------------------------------
 	ch := env.challengeWebAuthn(t, session.Token, factor.ID)
-	credential := va.createCredential(t, creationOptionsOf(t, ch))
+	credential := va.Create(t, creationOptionsOf(t, ch))
 	env.clock.advance(2 * time.Second)
 	rec := env.do(t, http.MethodPost, "/factors/"+factor.ID+"/verify",
 		webAuthnVerifyBody(ch.ID, webAuthnFactorTypeCreate, credential), session.Token)
@@ -284,7 +286,7 @@ func TestMFAWebAuthnFactorSerializesAAGUIDAndChallengeData(t *testing.T) {
 	// one that promotes the factor, so a login ceremony must overwrite it.
 	env.clock.advance(2 * time.Second)
 	ch2 := env.challengeWebAuthn(t, session.Token, factor.ID)
-	assertion := va.getAssertion(t, requestOptionsOf(t, ch2), 1)
+	assertion := va.Assert(t, requestOptionsOf(t, ch2), 1)
 	env.clock.advance(2 * time.Second)
 	rec = env.do(t, http.MethodPost, "/factors/"+factor.ID+"/verify",
 		webAuthnVerifyBody(ch2.ID, webAuthnFactorTypeRequest, assertion), session.Token)
@@ -416,9 +418,9 @@ func TestMFAFactorsWithoutWebAuthnOmitTheWebAuthnFields(t *testing.T) {
 	// A webauthn factor verified by an authenticator with the all-zero AAGUID:
 	// the credential and the challenge record are stored, the AAGUID is not.
 	factor := env.enrollWebAuthn(t, session.Token, "Anonymous key")
-	va := newVirtualAuthenticator(testWebAuthnRPID, testWebAuthnOrigin) // no AAGUID
+	va := webauthntest.New(testWebAuthnRPID, testWebAuthnOrigin) // no AAGUID
 	ch := env.challengeWebAuthn(t, session.Token, factor.ID)
-	credential := va.createCredential(t, creationOptionsOf(t, ch))
+	credential := va.Create(t, creationOptionsOf(t, ch))
 	env.clock.advance(2 * time.Second)
 	if rec := env.do(t, http.MethodPost, "/factors/"+factor.ID+"/verify",
 		webAuthnVerifyBody(ch.ID, webAuthnFactorTypeCreate, credential), session.Token); rec.Code != http.StatusOK {

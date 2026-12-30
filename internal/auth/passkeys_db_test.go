@@ -8,7 +8,7 @@ package auth
 //	  go test -run 'Passkey|WebAuthn' -race ./internal/auth/...
 //
 // The ceremonies are driven end to end by the software authenticator in
-// passkey_authenticator_test.go: real P-256 signatures over the real challenge,
+// internal/webauthntest: real P-256 signatures over the real challenge,
 // verified by go-webauthn. Nothing is mocked below the HTTP boundary.
 
 import (
@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dilion-io/dilion/internal/hooks"
+	"github.com/dilion-io/dilion/internal/webauthntest"
 )
 
 // ---- harness ---------------------------------------------------------------
@@ -126,10 +127,10 @@ func applyWebAuthnSchema(t *testing.T, pool *pgxpool.Pool) {
 
 // registerPasskey drives a whole registration ceremony and returns the created
 // passkey's metadata.
-func (e *passkeyEnv) registerPasskey(t *testing.T, token string, va *virtualAuthenticator) PasskeyMetadataResponse {
+func (e *passkeyEnv) registerPasskey(t *testing.T, token string, va *webauthntest.Authenticator) PasskeyMetadataResponse {
 	t.Helper()
 	options := e.registrationOptions(t, token)
-	credential := va.createCredential(t, options.Options)
+	credential := va.Create(t, options.Options)
 	rec := e.do(t, http.MethodPost, "/passkeys/registration/verify", map[string]any{
 		"challenge_id": options.ChallengeID,
 		"credential":   credential,
@@ -151,10 +152,10 @@ func (e *passkeyEnv) authenticationOptions(t *testing.T) PasskeyAuthenticationOp
 
 // signInWithPasskey drives a whole login ceremony and returns the raw recorder,
 // so a test can assert on failures as easily as on the session.
-func (e *passkeyEnv) signInWithPasskey(t *testing.T, va *virtualAuthenticator, signCount uint32) *httptest.ResponseRecorder {
+func (e *passkeyEnv) signInWithPasskey(t *testing.T, va *webauthntest.Authenticator, signCount uint32) *httptest.ResponseRecorder {
 	t.Helper()
 	options := e.authenticationOptions(t)
-	assertion := va.getAssertion(t, options.Options, signCount)
+	assertion := va.Assert(t, options.Options, signCount)
 	return e.do(t, http.MethodPost, "/passkeys/authentication/verify", map[string]any{
 		"challenge_id": options.ChallengeID,
 		"credential":   assertion,
@@ -240,8 +241,8 @@ func TestPasskeyRegistrationAndAuthenticationRoundTrip(t *testing.T) {
 	env := newPasskeyEnv(t, nil)
 	session := env.signup(t, "passkey-happy@dilion.test", "correct-horse-battery")
 
-	va := newVirtualAuthenticator(testRPID, testRPOrgin).
-		withAAGUID(t, "fbfc3007-154e-4ecc-8c0b-6e020557d7bd") // Apple Passwords
+	va := webauthntest.New(testRPID, testRPOrgin).
+		WithAAGUID(t, "fbfc3007-154e-4ecc-8c0b-6e020557d7bd") // Apple Passwords
 
 	created := env.registerPasskey(t, session.Token, va)
 	if created.ID == "" {
@@ -321,9 +322,9 @@ func TestPasskeyRegistrationRejectsWrongOrigin(t *testing.T) {
 	env := newPasskeyEnv(t, nil)
 	session := env.signup(t, "passkey-origin@dilion.test", "correct-horse-battery")
 
-	evil := newVirtualAuthenticator(testRPID, "https://evil.test")
+	evil := webauthntest.New(testRPID, "https://evil.test")
 	options := env.registrationOptions(t, session.Token)
-	credential := evil.createCredential(t, options.Options)
+	credential := evil.Create(t, options.Options)
 
 	rec := env.do(t, http.MethodPost, "/passkeys/registration/verify", map[string]any{
 		"challenge_id": options.ChallengeID,
@@ -338,9 +339,9 @@ func TestPasskeyRegistrationRejectsWrongRPID(t *testing.T) {
 	env := newPasskeyEnv(t, nil)
 	session := env.signup(t, "passkey-rpid@dilion.test", "correct-horse-battery")
 
-	evil := newVirtualAuthenticator("evil.test", testRPOrgin)
+	evil := webauthntest.New("evil.test", testRPOrgin)
 	options := env.registrationOptions(t, session.Token)
-	credential := evil.createCredential(t, options.Options)
+	credential := evil.Create(t, options.Options)
 
 	rec := env.do(t, http.MethodPost, "/passkeys/registration/verify", map[string]any{
 		"challenge_id": options.ChallengeID,
@@ -355,11 +356,11 @@ func TestPasskeyAuthenticationRejectsWrongOrigin(t *testing.T) {
 	env := newPasskeyEnv(t, nil)
 	session := env.signup(t, "passkey-login-origin@dilion.test", "correct-horse-battery")
 
-	va := newVirtualAuthenticator(testRPID, testRPOrgin)
+	va := webauthntest.New(testRPID, testRPOrgin)
 	env.registerPasskey(t, session.Token, va)
 
 	// Same key material, wrong origin in clientDataJSON.
-	moved := &virtualAuthenticator{rpID: testRPID, origin: "https://evil.test", creds: va.creds}
+	moved := &webauthntest.Authenticator{RPID: testRPID, Origin: "https://evil.test", Credentials: va.Credentials}
 	rec := env.signInWithPasskey(t, moved, 1)
 	assertAuthError(t, rec, http.StatusBadRequest, ErrorCodeWebAuthnVerificationFailed)
 }
@@ -371,7 +372,7 @@ func TestPasskeySignCountRegressionIsToleratedAndDoesNotAdvance(t *testing.T) {
 	env := newPasskeyEnv(t, nil)
 	session := env.signup(t, "passkey-counter@dilion.test", "correct-horse-battery")
 
-	va := newVirtualAuthenticator(testRPID, testRPOrgin)
+	va := webauthntest.New(testRPID, testRPOrgin)
 	created := env.registerPasskey(t, session.Token, va)
 
 	// First login advances 0 -> 5.
@@ -401,11 +402,11 @@ func TestPasskeyChallengeIsSingleUse(t *testing.T) {
 	env := newPasskeyEnv(t, nil)
 	session := env.signup(t, "passkey-replay@dilion.test", "correct-horse-battery")
 
-	va := newVirtualAuthenticator(testRPID, testRPOrgin)
+	va := webauthntest.New(testRPID, testRPOrgin)
 	env.registerPasskey(t, session.Token, va)
 
 	options := env.authenticationOptions(t)
-	assertion := va.getAssertion(t, options.Options, 1)
+	assertion := va.Assert(t, options.Options, 1)
 	body := map[string]any{"challenge_id": options.ChallengeID, "credential": assertion}
 
 	decodeInto[AccessTokenResponse](t, env.do(t, http.MethodPost, "/passkeys/authentication/verify", body, ""), http.StatusOK)
@@ -420,9 +421,9 @@ func TestPasskeyChallengeExpires(t *testing.T) {
 	env := newPasskeyEnv(t, nil)
 	session := env.signup(t, "passkey-expiry@dilion.test", "correct-horse-battery")
 
-	va := newVirtualAuthenticator(testRPID, testRPOrgin)
+	va := webauthntest.New(testRPID, testRPOrgin)
 	options := env.registrationOptions(t, session.Token)
-	credential := va.createCredential(t, options.Options)
+	credential := va.Create(t, options.Options)
 
 	env.clock.advance(passkeyChallengeExpiry + time.Second)
 
@@ -439,13 +440,13 @@ func TestPasskeyChallengeIsScopedToItsCeremony(t *testing.T) {
 	env := newPasskeyEnv(t, nil)
 	session := env.signup(t, "passkey-scope@dilion.test", "correct-horse-battery")
 
-	va := newVirtualAuthenticator(testRPID, testRPOrgin)
+	va := webauthntest.New(testRPID, testRPOrgin)
 	env.registerPasskey(t, session.Token, va)
 
 	// A fresh REGISTRATION challenge, offered to the authentication endpoint.
 	options := env.registrationOptions(t, session.Token)
 	authOptions := env.authenticationOptions(t)
-	assertion := va.getAssertion(t, authOptions.Options, 1)
+	assertion := va.Assert(t, authOptions.Options, 1)
 
 	rec := env.do(t, http.MethodPost, "/passkeys/authentication/verify", map[string]any{
 		"challenge_id": options.ChallengeID,
@@ -482,21 +483,21 @@ func TestPasskeyRegistrationExcludesExistingCredentials(t *testing.T) {
 	env := newPasskeyEnv(t, nil)
 	session := env.signup(t, "passkey-exclude@dilion.test", "correct-horse-battery")
 
-	va := newVirtualAuthenticator(testRPID, testRPOrgin)
+	va := webauthntest.New(testRPID, testRPOrgin)
 	env.registerPasskey(t, session.Token, va)
 
 	options := env.registrationOptions(t, session.Token)
 	if len(options.Options.CredentialExcludeList) != 1 {
 		t.Fatalf("excludeCredentials = %d entries, want 1", len(options.Options.CredentialExcludeList))
 	}
-	if string(options.Options.CredentialExcludeList[0].CredentialID) != string(va.creds[0].id) {
+	if string(options.Options.CredentialExcludeList[0].CredentialID) != string(va.Credentials[0].ID) {
 		t.Error("excludeCredentials does not name the credential the user already has")
 	}
 
 	// A misbehaving authenticator that ignores the exclusion list is refused by
 	// the unique index on credential_id.
 	options2 := env.registrationOptions(t, session.Token)
-	credential := va.recreateCredential(t, va.credential(t, 0), options2.Options)
+	credential := va.Recreate(t, va.Credential(t, 0), options2.Options)
 	rec := env.do(t, http.MethodPost, "/passkeys/registration/verify", map[string]any{
 		"challenge_id": options2.ChallengeID,
 		"credential":   credential,
@@ -538,7 +539,7 @@ func TestPasskeyManageEndpoints(t *testing.T) {
 	alice := env.signup(t, "passkey-alice@dilion.test", "correct-horse-battery")
 	bob := env.signup(t, "passkey-bob@dilion.test", "correct-horse-battery")
 
-	va := newVirtualAuthenticator(testRPID, testRPOrgin)
+	va := webauthntest.New(testRPID, testRPOrgin)
 	created := env.registerPasskey(t, alice.Token, va)
 
 	t.Run("empty list is an array", func(t *testing.T) {
@@ -622,7 +623,7 @@ func TestPasskeyAdminSurface(t *testing.T) {
 	user := env.signup(t, "passkey-admin-target@dilion.test", "correct-horse-battery")
 	admin := env.serviceRoleToken(t)
 
-	va := newVirtualAuthenticator(testRPID, testRPOrgin)
+	va := webauthntest.New(testRPID, testRPOrgin)
 	created := env.registerPasskey(t, user.Token, va)
 
 	list := decodeInto[[]PasskeyListItem](t,
