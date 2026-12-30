@@ -25,6 +25,7 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -34,6 +35,7 @@ import (
 	"strings"
 	"text/template"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dilion-io/dilion/ports"
 )
@@ -50,6 +52,16 @@ const (
 
 	// DefaultOTPLength mirrors GOTRUE_MAILER_OTP_LENGTH / GOTRUE_SMS_OTP_LENGTH.
 	DefaultOTPLength = 6
+	// MinOTPLength and MaxOTPLength bound every *_OTP_LENGTH setting; a value
+	// outside of them falls back to DefaultOTPLength, as upstream.
+	MinOTPLength = 6
+	MaxOTPLength = 64
+
+	// DefaultOTPCharacterSet mirrors upstream's default
+	// GOTRUE_OTP_CHARACTER_SET; MinOTPCharacterSetSize keeps a custom set from
+	// being easier to guess than it.
+	DefaultOTPCharacterSet = "0123456789"
+	MinOTPCharacterSetSize = 10
 
 	// DefaultSMSTemplate is upstream's fallback GOTRUE_SMS_TEMPLATE.
 	DefaultSMSTemplate = "Your code is {{ .Code }}"
@@ -127,7 +139,7 @@ type JWK struct {
 	Use       string   `json:"use"`
 	KeyOps    []string `json:"key_ops"`
 
-	// EC (ES256) members.
+	// EC (ES256, ES384) members.
 	Curve string `json:"crv,omitempty"`
 	X     string `json:"x,omitempty"`
 	Y     string `json:"y,omitempty"`
@@ -207,13 +219,11 @@ type JWTConfig struct {
 	// key_ops contains "sign" (see JWKSet.SigningKey).
 	KeyID string `json:"key_id"`
 	// Keys mirrors GOTRUE_JWT_KEYS — a JSON array of PRIVATE JWKs. Dilion signs
-	// with ES256 (NOT RS256) when a key set is configured.
-	//
-	// FIELDS + PARSING ONLY here: asymmetric signing itself is implemented by
-	// the JWT/ES256 feature work, which reads this field.
+	// with ES256 or ES384 (NOT RS256), whichever the signing key is, when a key
+	// set is configured. See token.go.
 	Keys JWKSet `json:"-"`
 	// Secret mirrors GOTRUE_JWT_SECRET: the legacy HS256 shared secret. It stays
-	// a valid VERIFY key even after ES256 signing is enabled, so tokens issued
+	// a valid VERIFY key even after asymmetric signing is enabled, so tokens issued
 	// before a key rotation keep working.
 	Secret string `json:"-"`
 }
@@ -246,7 +256,7 @@ type MailerConfig struct {
 	// DILION DEFAULT: 3600 (upstream defaults to 86400). A one-hour email OTP is
 	// the tighter, and for 개인정보보호법 purposes the defensible, default.
 	OTPExp int `json:"otp_exp"`
-	// OTPLength mirrors GOTRUE_MAILER_OTP_LENGTH (default 6, clamped to 6..10).
+	// OTPLength mirrors GOTRUE_MAILER_OTP_LENGTH (6..64 characters, default 6).
 	OTPLength int `json:"otp_length"`
 	// Subjects mirrors GOTRUE_MAILER_SUBJECTS_*.
 	Subjects EmailContentConfig `json:"subjects"`
@@ -282,7 +292,7 @@ type SMSConfig struct {
 	Autoconfirm bool `json:"autoconfirm"`
 	// OTPExp mirrors GOTRUE_SMS_OTP_EXP, in seconds (upstream default 60).
 	OTPExp int `json:"otp_exp"`
-	// OTPLength mirrors GOTRUE_SMS_OTP_LENGTH (default 6, clamped to 6..10).
+	// OTPLength mirrors GOTRUE_SMS_OTP_LENGTH (6..64 characters, default 6).
 	OTPLength int `json:"otp_length"`
 	// Provider mirrors GOTRUE_SMS_PROVIDER; reported verbatim by GET /settings.
 	// "twilio" selects the built-in Twilio REST sender (sms_twilio.go). Any
@@ -516,7 +526,7 @@ type MFAConfig struct {
 	// MaxEnrolledFactors mirrors GOTRUE_MFA_MAX_ENROLLED_FACTORS (default 10).
 	MaxEnrolledFactors int `json:"max_enrolled_factors"`
 	// PhoneOTPLength / PhoneOTPExp mirror the MFA phone challenge OTP shape
-	// (default 6 / 300s).
+	// (6..64 characters, default 6 / 300s).
 	PhoneOTPLength int           `json:"phone_otp_length"`
 	PhoneOTPExp    time.Duration `json:"phone_otp_exp"`
 }
@@ -598,6 +608,11 @@ type SAMLConfig struct {
 	Enabled bool `json:"enabled"`
 	// PrivateKey mirrors GOTRUE_SAML_PRIVATE_KEY (base64 DER RSA key).
 	PrivateKey string `json:"-"`
+	// CertificateHost mirrors GOTRUE_SAML_CERTIFICATE_HOST: the host named in
+	// the SP certificate, which otherwise comes from SITE_URL. Setting it CHANGES
+	// the certificate, so an IdP that pins the current one must be given the new
+	// metadata; it is therefore opt-in.
+	CertificateHost string `json:"certificate_host,omitempty"`
 }
 
 // OAuthServerConfig mirrors upstream conf.OAuthServerConfiguration. Enforced by
@@ -629,6 +644,13 @@ type Config struct {
 	URIAllowList []string `json:"uri_allow_list"`
 	// DisableSignup mirrors GOTRUE_DISABLE_SIGNUP.
 	DisableSignup bool `json:"disable_signup"`
+
+	// OTPCharacterSet mirrors GOTRUE_OTP_CHARACTER_SET: the characters every
+	// mailed or texted one-time code is drawn from (default the ten digits).
+	// Repeated characters are dropped, and fewer than ten distinct ones refuse to
+	// boot. Codes are compared exactly, so a set mixing upper and lower case asks
+	// users to type both.
+	OTPCharacterSet string `json:"otp_character_set"`
 
 	JWT      JWTConfig      `json:"jwt"`
 	Mailer   MailerConfig   `json:"mailer"`
@@ -776,6 +798,7 @@ func LoadConfig() (*Config, error) {
 	c.SiteURL = envString("SITE_URL", c.SiteURL)
 	c.URIAllowList = envStringSlice("URI_ALLOW_LIST", c.URIAllowList)
 	c.DisableSignup = envBool("DISABLE_SIGNUP", c.DisableSignup, fail)
+	c.OTPCharacterSet = envString("OTP_CHARACTER_SET", c.OTPCharacterSet)
 
 	// JWT.
 	c.JWT.Exp = envInt("JWT_EXP", c.JWT.Exp, fail)
@@ -896,6 +919,7 @@ func LoadConfig() (*Config, error) {
 	c.Passkeys.RPOrigins = envStringSlice("WEBAUTHN_RP_ORIGINS", c.Passkeys.RPOrigins)
 	c.SAML.Enabled = envBool("SAML_ENABLED", c.SAML.Enabled, fail)
 	c.SAML.PrivateKey = envString("SAML_PRIVATE_KEY", c.SAML.PrivateKey)
+	c.SAML.CertificateHost = envString("SAML_CERTIFICATE_HOST", c.SAML.CertificateHost)
 	c.OAuthServer.Enabled = envBool("OAUTH_SERVER_ENABLED", c.OAuthServer.Enabled, fail)
 
 	// Transport.
@@ -911,6 +935,30 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// normalizeOTPCharacterSet applies the default, drops repeated characters (one
+// would otherwise come up more often than the others) and refuses a set too
+// small to draw a code from.
+func (c *Config) normalizeOTPCharacterSet() error {
+	if c.OTPCharacterSet == "" {
+		c.OTPCharacterSet = DefaultOTPCharacterSet
+	}
+	if !utf8.ValidString(c.OTPCharacterSet) {
+		return errors.New("auth: OTP_CHARACTER_SET must be valid UTF-8")
+	}
+	seen := map[rune]bool{}
+	c.OTPCharacterSet = strings.Map(func(r rune) rune {
+		if seen[r] {
+			return -1
+		}
+		seen[r] = true
+		return r
+	}, c.OTPCharacterSet)
+	if len(seen) < MinOTPCharacterSetSize {
+		return fmt.Errorf("auth: OTP_CHARACTER_SET must have at least %d unique characters, has %d", MinOTPCharacterSetSize, len(seen))
+	}
+	return nil
 }
 
 // Validate normalizes and checks the configuration, and compiles the redirect
@@ -944,8 +992,8 @@ func (c *Config) Validate() error {
 			}
 			if k.CanSign() {
 				signing++
-				if k.Algorithm != "" && k.Algorithm != "ES256" {
-					return fmt.Errorf("auth: JWT_KEYS: signing key %q uses alg %q; Dilion signs with ES256", k.KeyID, k.Algorithm)
+				if k.Algorithm != "" && k.Algorithm != AlgES256 && k.Algorithm != AlgES384 {
+					return fmt.Errorf("auth: JWT_KEYS: signing key %q uses alg %q; Dilion signs with ES256 or ES384", k.KeyID, k.Algorithm)
 				}
 			}
 		}
@@ -956,14 +1004,21 @@ func (c *Config) Validate() error {
 	if c.Mailer.OTPExp <= 0 {
 		c.Mailer.OTPExp = 3600
 	}
-	if c.Mailer.OTPLength < 6 || c.Mailer.OTPLength > 10 {
-		c.Mailer.OTPLength = DefaultOTPLength
+	for _, length := range []*int{&c.Mailer.OTPLength, &c.SMS.OTPLength, &c.MFA.PhoneOTPLength} {
+		if *length < MinOTPLength || *length > MaxOTPLength {
+			*length = DefaultOTPLength
+		}
+	}
+	if err := c.normalizeOTPCharacterSet(); err != nil {
+		return err
+	}
+	if h := c.SAML.CertificateHost; h != "" {
+		if u, err := url.Parse("https://" + h); err != nil || u.Host != h || u.Port() != "" {
+			return fmt.Errorf("auth: SAML_CERTIFICATE_HOST %q should be a host name without a scheme, port or path", h)
+		}
 	}
 	if c.SMS.OTPExp <= 0 {
 		c.SMS.OTPExp = 60
-	}
-	if c.SMS.OTPLength < 6 || c.SMS.OTPLength > 10 {
-		c.SMS.OTPLength = DefaultOTPLength
 	}
 	if c.Mailer.MaxFrequency <= 0 {
 		c.Mailer.MaxFrequency = time.Minute

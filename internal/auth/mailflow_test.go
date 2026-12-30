@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 // timeAt is a terse UTC constructor for the table-driven cases below.
@@ -44,28 +47,35 @@ func TestGenerateTokenHashMatchesUpstream(t *testing.T) {
 }
 
 func TestGenerateOTPShape(t *testing.T) {
-	for _, digits := range []int{6, 8, 10} {
-		for i := 0; i < 50; i++ {
-			otp, err := generateOTP(digits)
-			if err != nil {
-				t.Fatalf("generateOTP(%d): %v", digits, err)
+	// 19 digits is where a 64-bit upper bound overflows.
+	for _, set := range []string{DefaultOTPCharacterSet, "ABCDEFGHJKLMNPQRSTUVWXYZ23456789", "αβγδεζηθικ"} {
+		for _, length := range []int{MinOTPLength, 10, 11, 19, MaxOTPLength} {
+			seen := map[rune]bool{}
+			for range 200 {
+				otp, err := generateOTP(length, set)
+				if err != nil {
+					t.Fatalf("generateOTP(%d, %q): %v", length, set, err)
+				}
+				if utf8.RuneCountInString(otp) != length || strings.Trim(otp, set) != "" {
+					t.Fatalf("generateOTP(%d, %q) = %q", length, set, otp)
+				}
+				for _, r := range otp {
+					seen[r] = true
+				}
 			}
-			if len(otp) != digits {
-				t.Fatalf("generateOTP(%d) = %q, want %d digits", digits, otp, digits)
-			}
-			if strings.Trim(otp, "0123456789") != "" {
-				t.Fatalf("generateOTP(%d) = %q, want decimal digits only", digits, otp)
+			// At least 1200 draws: a character that never comes up is a bug in the
+			// base conversion, not bad luck (p < 1e-15 for 32 characters).
+			if len(seen) != utf8.RuneCountInString(set) {
+				t.Errorf("length %d drew only %d characters of %q", length, len(seen), set)
 			}
 		}
 	}
 	// Out-of-range lengths fall back to the default rather than failing, the
-	// same clamp Config.Validate applies.
-	otp, err := generateOTP(3)
-	if err != nil {
-		t.Fatalf("generateOTP(3): %v", err)
-	}
-	if len(otp) != DefaultOTPLength {
-		t.Errorf("generateOTP(3) = %q, want %d digits", otp, DefaultOTPLength)
+	// same rule Config.Validate applies.
+	for _, length := range []int{0, 3, MaxOTPLength + 1} {
+		if otp, err := generateOTP(length, DefaultOTPCharacterSet); err != nil || len(otp) != DefaultOTPLength {
+			t.Errorf("generateOTP(%d) = %q (%v), want %d digits", length, otp, err, DefaultOTPLength)
+		}
 	}
 }
 
@@ -197,6 +207,33 @@ func TestAuthMethodForVerifyType(t *testing.T) {
 	}
 	if _, err := authMethodForVerifyType("nonsense"); err == nil {
 		t.Error("unknown verification type accepted")
+	}
+}
+
+// The method a flow began with is the one its session reports, whether or not
+// the client used PKCE.
+func TestAMRForAuthMethod(t *testing.T) {
+	for _, method := range []string{
+		"oauth", "sso/saml", "otp", "magiclink", "recovery", "invite", "email/signup", "email_change",
+	} {
+		if got, err := amrForAuthMethod(method); err != nil || got != method {
+			t.Errorf("amrForAuthMethod(%q) = %q, %v", method, got, err)
+		}
+	}
+	if got, err := amrForAuthMethod("nonsense"); err == nil {
+		t.Errorf("unknown method accepted as %q", got)
+	}
+}
+
+// assertAMR checks that token carries exactly one amr entry, for method.
+func assertAMR(t *testing.T, token, method string) {
+	t.Helper()
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
+		t.Fatalf("parse access token: %v", err)
+	}
+	if got := amrMethodsOf(t, claims); !equalMethods(got, []string{method}) {
+		t.Errorf("amr = %v, want [%s]", got, method)
 	}
 }
 

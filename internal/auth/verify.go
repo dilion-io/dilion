@@ -597,12 +597,15 @@ func (a *api) signupVerify(ctx context.Context, tx pgx.Tx, user *User) (*User, e
 
 // recoverVerify is upstream's recoverVerify: burn the recovery token and, when
 // the address was not confirmed yet (a magic link to a half-finished signup),
-// confirm it.
+// confirm it — without the password somebody set before the address was proven.
 func (a *api) recoverVerify(ctx context.Context, tx pgx.Tx, user *User) (*User, error) {
 	now := a.now()
 	set := map[string]any{"recovery_token": ""}
 
 	if user.EmailConfirmedAt == nil {
+		if err := a.dropUnconfirmedPassword(ctx, tx, user.ID, now); err != nil {
+			return nil, err
+		}
 		set["email_confirmed_at"] = now
 		set["confirmation_token"] = ""
 		meta := JSONMap{}

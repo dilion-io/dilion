@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | Source URL | https://raw.githubusercontent.com/supabase/auth/master/openapi.yaml |
-| Upstream commit | [`2d4680ef054bedc898da1dbac1b6a7cb9cf5b5af`](https://github.com/supabase/auth/commit/2d4680ef054bedc898da1dbac1b6a7cb9cf5b5af) — "feat(auditlogs): introduce identity linked action", authored 2026-08-12 |
+| Upstream commit | [`de07a71a7245e11076c5cc385afd6cd55b71ef76`](https://github.com/supabase/auth/commit/de07a71a7245e11076c5cc385afd6cd55b71ef76) — "fix(mfa): prevent lockout removing last factor after recovery sign-in", authored 2026-12-02. The file is identical at tag `v2.201.0`, the parity baseline |
 | Commit lookup | `curl -s 'https://api.github.com/repos/supabase/auth/commits?path=openapi.yaml&per_page=1'` |
-| Fetched | 2026-09-03 |
-| sha256 | `2e2a74a7459f377dd37e1c0e4c926e39a5be9e6a140fcf6dc1fd0c3ec8a0e621` |
-| Size | 136129 bytes, 3929 lines |
+| Fetched | 2026-12-30 |
+| sha256 | `63e0ca169e6ff16d69aee562e9b688253d2fa48abadc17164dd847fb576cb1e4` |
+| Size | 155969 bytes, 4371 lines |
 
 The file is vendored **verbatim** — byte-for-byte as served. Do not edit it.
 `make upstream-spec-check` diffs it against upstream master and is the signal
@@ -15,29 +15,31 @@ to review upstream changes; editing it locally would silence that signal.
 
 ## Surface
 
-43 paths, 59 operations, 15 named schemas under `components.schemas`:
+46 paths, 64 operations, 17 named schemas under `components.schemas`:
 
 ```
-AccessTokenResponseSchema     ErrorSchema                  PublicKeyCredentialDescriptor
-CredentialCreationOptions     GoTrueSecurity               SAMLAttributeMappingSchema
-CredentialRequestOptions      IdentitySchema               SSOProviderSchema
-CustomOAuthProviderSchema     MFAFactorSchema              TOTPPhoneChallengeResponse
-                              OAuthClientSchema            UserSchema
-                                                           WebAuthnChallengeResponse
+AccessTokenResponseSchema     IdentitySchema                 SAMLAttributeMappingSchema
+CredentialCreationOptions     MFAFactorSchema                SSOProviderSchema
+CredentialRequestOptions      MFARecoveryCodesSchema         TOTPPhoneChallengeResponse
+CustomOAuthProviderSchema     MFARecoveryCodesStatusSchema   UserSchema
+ErrorSchema                   OAuthClientSchema              WebAuthnChallengeResponse
+GoTrueSecurity                PublicKeyCredentialDescriptor
 ```
 
-For comparison, Dilion implements 69 operations; the passkeys routes have no
+For comparison, Dilion implements 75 operations; the passkeys routes have no
 entry in this document at all.
 
 ## Known spec bugs
 
-Two classes of construct (three occurrences) make the document fail to load in
-kin-openapi, and are worked around in-memory by `gen.go` (never by editing this file):
+One construct makes the document fail to load in kin-openapi, and is worked
+around in-memory by `gen.go` (never by editing this file):
 
-1. `GET /user` 401 and 403 put `$ref: "#/components/responses/UnauthorizedResponse"`
-   (a *response* object) where a *schema* object is required.
-2. `WebAuthnChallengeResponse.webauthn` carries a `discriminator` on a `oneOf`
-   of inline (non-`$ref`) alternatives with no `mapping`.
+- `WebAuthnChallengeResponse.webauthn` carries a `discriminator` on a `oneOf`
+  of inline (non-`$ref`) alternatives with no `mapping`.
+
+`gen.go` also still handles a *response* `$ref` where a *schema* is required.
+Upstream has fixed its only occurrences (`GET /user` 401 and 403), so that fixup
+now matches nothing.
 
 Further semantic bugs — properties the document declares that upstream's own Go
 code never emits, and properties it omits that upstream does emit — are

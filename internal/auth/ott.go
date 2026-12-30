@@ -8,7 +8,7 @@ package auth
 // This file reproduces github.com/supabase/auth/internal/models/one_time_token.go
 // and the token primitives of internal/crypto:
 //
-//   - the token a user sees is an OTP: `Mailer.OTPLength` decimal digits,
+//   - the token a user sees is an OTP: `Mailer.OTPLength` characters,
 //     zero-padded, drawn from crypto/rand (crypto.GenerateOtp);
 //   - what is STORED is never the OTP but a hash of it, and that hash is also
 //     what the emailed link carries as its `token` / `token_hash` parameter.
@@ -88,18 +88,37 @@ type oneTimeToken struct {
 
 // ---- token primitives ------------------------------------------------------
 
-// generateOTP returns a uniformly random decimal string of exactly `digits`
-// characters, zero padded on the left. It is upstream's crypto.GenerateOtp.
-func generateOTP(digits int) (string, error) {
-	if digits < 6 || digits > 10 {
-		digits = DefaultOTPLength
+// newOTP mints a one-time code of `length` characters from the configured
+// character set.
+func (a *api) newOTP(length int) (string, error) {
+	return generateOTP(length, a.cfg.OTPCharacterSet)
+}
+
+// generateOTP returns a uniformly random string of exactly `length` characters
+// drawn from characterSet. It is upstream's crypto.GenerateOtp.
+//
+// One number is drawn below size^length and written in base `size`, rather than
+// one random byte per character: that is uniform for any set size, where a byte
+// modulo the size is not.
+func generateOTP(length int, characterSet string) (string, error) {
+	if length < MinOTPLength || length > MaxOTPLength {
+		length = DefaultOTPLength
 	}
-	upper := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(digits)), nil)
-	n, err := rand.Int(rand.Reader, upper)
+	characters := []rune(characterSet)
+	if len(characters) == 0 {
+		characters = []rune(DefaultOTPCharacterSet)
+	}
+	size := big.NewInt(int64(len(characters)))
+	n, err := rand.Int(rand.Reader, new(big.Int).Exp(size, big.NewInt(int64(length)), nil))
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%0*s", digits, n.String()), nil
+	otp, digit := make([]rune, length), new(big.Int)
+	for i := length - 1; i >= 0; i-- {
+		n.DivMod(n, size, digit)
+		otp[i] = characters[digit.Int64()]
+	}
+	return string(otp), nil
 }
 
 // generateTokenHash is upstream's crypto.GenerateTokenHash: the lowercase hex
@@ -238,6 +257,84 @@ func clearOneTimeToken(ctx context.Context, q querier, userID, tokenType string)
 func clearAllOneTimeTokens(ctx context.Context, q querier, userID string) error {
 	_, err := q.Exec(ctx, `delete from auth.one_time_tokens where user_id = $1::uuid`, userID)
 	return err
+}
+
+// clearPendingTokens retires every outstanding confirmation, recovery,
+// email-change, phone-change and reauthentication token of a user, in BOTH
+// places a token lives: the auth.one_time_tokens row that a {token_hash} link is
+// looked up in, and the auth.users column that a typed {email, token} OTP is
+// compared against. Clearing only one leaves the other redeemable.
+//
+// It is what upstream's models.User.UpdatePassword does: a new password may mean the account was compromised, so a link mailed before the
+// change must not sign anyone in after it. A pending address change keeps its
+// target (`new_email`) but can no longer be confirmed. Use
+// clearPendingTokensAndChanges when the target is untrusted too.
+func clearPendingTokens(ctx context.Context, q querier, userID string, now time.Time) error {
+	return clearPendingTokenColumns(ctx, q, userID, now, map[string]any{})
+}
+
+// clearPendingTokensAndChanges is upstream's models.User.ClearAllPendingTokens:
+// clearPendingTokens that also abandons a half-finished email or phone change.
+// It runs when the account's own address was replaced by someone other than the
+// holder of the old one — an administrator, or an identity unlink — because
+// everything still in flight was sent to, or requested from, the old address.
+func clearPendingTokensAndChanges(ctx context.Context, q querier, userID string, now time.Time) error {
+	return clearPendingTokenColumns(ctx, q, userID, now, map[string]any{
+		"email_change":                "",
+		"email_change_confirm_status": zeroConfirmation,
+		"phone_change":                "",
+	})
+}
+
+func clearPendingTokenColumns(ctx context.Context, q querier, userID string, now time.Time, set map[string]any) error {
+	for _, col := range []string{
+		"confirmation_token", "recovery_token", "email_change_token_current",
+		"email_change_token_new", "phone_change_token", "reauthentication_token",
+	} {
+		set[col] = ""
+	}
+	// The sent_at stamps go with the tokens they date, as upstream: a stamp
+	// without a token would only delay the next, legitimate mail.
+	for _, col := range []string{
+		"confirmation_sent_at", "recovery_sent_at", "email_change_sent_at",
+		"phone_change_sent_at", "reauthentication_sent_at",
+	} {
+		set[col] = nil
+	}
+	if _, err := updateUserFields(ctx, q, userID, now, set); err != nil {
+		return err
+	}
+	return clearAllOneTimeTokens(ctx, q, userID)
+}
+
+// clearUnconfirmedPassword is upstream's models.User.ClearUnconfirmedPassword:
+// it drops a password set before the account's email was confirmed, because
+// whoever set it may not own the address. Without it an attacker signs up with
+// the victim's address, waits for the victim to confirm the account through a
+// magic link or a recovery mail, and then signs in with the password they chose.
+//
+// Dilion stores a second kind of password, the OPAQUE record, which a signup can
+// create with encrypted_password NULL. The database trigger that drops the
+// record fires only when encrypted_password CHANGES (migration 0117), so it is
+// deleted here explicitly.
+//
+// The condition is evaluated by the database, not on a user read earlier: an
+// account confirmed in the meantime keeps its password. Reports whether
+// anything was removed.
+func clearUnconfirmedPassword(ctx context.Context, q querier, userID string, now time.Time) (bool, error) {
+	opaque, err := q.Exec(ctx, `
+		delete from dilion_auth.opaque_credentials c using auth.users u
+		where c.user_id = $1::uuid and u.id = c.user_id and u.email_confirmed_at is null`, userID)
+	if err != nil {
+		return false, err
+	}
+	password, err := q.Exec(ctx, `
+		update auth.users set encrypted_password = null, updated_at = $2
+		where id = $1::uuid and email_confirmed_at is null and coalesce(encrypted_password, '') <> ''`, userID, now)
+	if err != nil {
+		return false, err
+	}
+	return opaque.RowsAffected()+password.RowsAffected() > 0, nil
 }
 
 // ---- legacy auth.users token columns --------------------------------------

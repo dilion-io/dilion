@@ -538,7 +538,7 @@ func NewServer(opts ...Option) (*Server, error) {
 
 	// WithJWTSecret / DILION_JWT_SECRET is the server-level spelling of
 	// auth.Config.JWT.Secret and wins over it; the ephemeral fallback only
-	// applies when no HS256 secret AND no ES256 signing key exists at all.
+	// applies when no HS256 secret AND no EC signing key exists at all.
 	if len(cfg.jwtSecret) > 0 {
 		authCfg.JWT.Secret = string(cfg.jwtSecret)
 	}
@@ -591,7 +591,7 @@ func NewServer(opts ...Option) (*Server, error) {
 		authCfg.SMS.Sender = s.sms
 	}
 	// The JWT key material is validated up front so a bad key set fails
-	// NewServer rather than the first request. Per instance, ES256 with a
+	// NewServer rather than the first request. Per instance, ES256/ES384 with a
 	// published JWKS when the key set carries a signing key, HS256 with the
 	// secret otherwise (internal/auth.NewTokenService).
 	if _, err := auth.NewTokenService(authCfg); err != nil {

@@ -402,7 +402,7 @@ func (a *api) sendReauthentication(ctx context.Context, tx querier, u *User) err
 	if err := a.checkMailFrequency(ctx, tx, u.ID, tokenTypeReauthentication); err != nil {
 		return err
 	}
-	otp, err := generateOTP(a.cfg.Mailer.OTPLength)
+	otp, err := a.newOTP(a.cfg.Mailer.OTPLength)
 	if err != nil {
 		return internalServerError("Error generating one-time token").withInternal(err)
 	}
@@ -454,7 +454,7 @@ func (a *api) sendEmailChange(ctx context.Context, tx querier, r *http.Request, 
 	if err := a.checkMailFrequency(ctx, tx, u.ID, tokenTypeEmailChangeNew); err != nil {
 		return nil, nil, err
 	}
-	otpNew, err := generateOTP(a.cfg.Mailer.OTPLength)
+	otpNew, err := a.newOTP(a.cfg.Mailer.OTPLength)
 	if err != nil {
 		return nil, nil, internalServerError("Error generating one-time token").withInternal(err)
 	}
@@ -467,7 +467,7 @@ func (a *api) sendEmailChange(ctx context.Context, tx querier, r *http.Request, 
 	otpCurrent, hashCurrent := "", ""
 	secure := a.cfg.Mailer.SecureEmailChangeEnabled && u.Email != ""
 	if secure {
-		otpCurrent, err = generateOTP(a.cfg.Mailer.OTPLength)
+		otpCurrent, err = a.newOTP(a.cfg.Mailer.OTPLength)
 		if err != nil {
 			return nil, nil, internalServerError("Error generating one-time token").withInternal(err)
 		}
@@ -620,7 +620,7 @@ func (a *api) sendLinkMail(ctx context.Context, tx querier, r *http.Request, p s
 			return nil, err
 		}
 	}
-	otp, err := generateOTP(a.cfg.Mailer.OTPLength)
+	otp, err := a.newOTP(a.cfg.Mailer.OTPLength)
 	if err != nil {
 		return nil, internalServerError("Error generating one-time token").withInternal(err)
 	}

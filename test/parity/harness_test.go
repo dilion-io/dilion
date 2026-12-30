@@ -25,7 +25,7 @@
 //     downgraded from FAIL to KNOWN,
 //  5. records which OpenAPI operation the scenario exercised.
 //
-// A coverage report (covered / uncovered of the 69 curated ops) is emitted at
+// A coverage report (covered / uncovered of the 75 curated ops) is emitted at
 // the end so gaps are visible, and a TODO table lists the remaining ops with
 // enough structure that filling them in is mechanical.
 package parity
@@ -595,15 +595,15 @@ func reportCoverage(t *testing.T, c *Contract, hit map[string]bool) {
 // no-software-authenticator environment. The covered ops (default profile: 36;
 // PARITY_FLAGS=1 flagged profile: 51 — the flagged run is the superset) are
 // exercised by scenarios() and flows(); reportCoverage prints the live
-// covered/uncovered split each run. The 18 below each need a capability this
-// harness deliberately does not fake:
+// covered/uncovered split each run. Most of those below need a capability
+// this harness deliberately does not fake:
 //
 //	authPasskeyRegistrationVerify / authPasskeyAuthenticationVerify /
 //	authPasskeyUpdate / authPasskeyDelete / authAdminPasskeyList /
 //	authAdminPasskeyDelete  - the /passkeys OPTIONS endpoints are covered, but the
 //	  verify/update/delete + admin passkey surface need a real (or ported test)
 //	  software WebAuthn authenticator to sign the ceremony / enrol a credential.
-//	authOAuthAuthorizePost  - upstream v2.196.0 has no POST /oauth/authorize route
+//	authOAuthAuthorizePost  - upstream v2.201.0 has no POST /oauth/authorize route
 //	  (returns 405); Dilion implements it, so there is nothing to differentially
 //	  test (a Dilion-only capability, not a parity gap).
 //	authOAuthGetAuthorization / authOAuthConsent / authListOAuthGrants /
@@ -616,7 +616,10 @@ func reportCoverage(t *testing.T, c *Contract, hit map[string]bool) {
 //	authAdminUpdateSSOProvider / authAdminDeleteSSOProvider  - need VALID SAML IdP
 //	  metadata; a malformed doc diverges (Dilion 400 vs upstream 500), so these
 //	  need a real metadata fixture (e.g. the crewjam test IdP). List IS covered.
-//	authSamlAcs  - needs a signed SAML assertion posted to the ACS URL.
+//	authSamlAcs / authSamlProviderAcs  - need a signed SAML assertion posted to the
+//	  ACS URL; authSamlProviderMetadata needs a registered provider.
+//	authAdminListHooks / authAdminGetHook / authAdminPutHook /
+//	authAdminDeleteHook  - Dilion-only; upstream configures hooks by environment.
 //
 // See internal/auth/*.go for each handler; deviations.yaml carries the intentional
 // differences the covered ops surface.

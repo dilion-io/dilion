@@ -313,7 +313,7 @@ func (a *api) sendPhoneConfirmation(ctx context.Context, tx querier, r *http.Req
 		return nil, err
 	}
 
-	otp, err := generateOTP(a.cfg.SMS.OTPLength)
+	otp, err := a.newOTP(a.cfg.SMS.OTPLength)
 	if err != nil {
 		return nil, internalServerError("Error generating one-time token").withInternal(err)
 	}

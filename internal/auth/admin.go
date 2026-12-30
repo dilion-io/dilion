@@ -465,6 +465,22 @@ func (a *api) adminUpdateUser(w http.ResponseWriter, r *http.Request) error {
 			}
 			return internalServerError("Database error updating user").withInternal(uerr)
 		}
+		// Links and codes issued before an administrator replaced the password or
+		// the address can no longer be trusted: a recovery mail already sitting in
+		// the old mailbox would otherwise sign its reader in.
+		_, emailReplaced := set["email"]
+		if params.Password != nil || emailReplaced {
+			clearTokens := clearPendingTokens
+			if emailReplaced {
+				clearTokens = clearPendingTokensAndChanges
+			}
+			if cerr := clearTokens(ctx, tx, user.ID, now); cerr != nil {
+				return internalServerError("Error revoking pending tokens").withInternal(cerr)
+			}
+			if updated, uerr = findUserByID(ctx, tx, user.ID); uerr != nil {
+				return internalServerError("Error refetching user").withInternal(uerr)
+			}
+		}
 		if e, ok := set["email"].(string); ok {
 			if ierr := updateIdentityData(ctx, tx, user.ID, ProviderEmail, JSONMap{
 				"sub":            user.ID,

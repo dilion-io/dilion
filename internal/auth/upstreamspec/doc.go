@@ -26,12 +26,12 @@
 //     serializes it as domains.
 //   - OAuthClientSchema declares scope, which OAuthServerClientResponse has no
 //     field for.
-//   - The passkeys routes are absent entirely: 43 paths / 59 operations / 15
-//     named schemas here, against the 69-operation surface Dilion implements.
+//   - The passkeys routes are absent entirely: 46 paths / 64 operations / 17
+//     named schemas here, against the 75-operation surface Dilion implements.
 //
 // Dilion's structs were derived from upstream's Go source and are verified
 // against a live upstream server by the differential harness in test/parity
-// (51/69 operations, 0 FAIL). Swapping in spec-derived types would regress
+// (51/75 operations, 0 FAIL). Swapping in spec-derived types would regress
 // behavior that is known-good in favour of a document that is known-stale.
 // So: generate the spec types, and use them only to prove that every property
 // upstream DOCUMENTS is one we also serve.

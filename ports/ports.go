@@ -232,7 +232,7 @@ type InstanceResolver interface {
 
 // JWTKeys is one instance's access-token key material, in the same shape as
 // the /auth/v1 environment: Keys is the GOTRUE_JWT_KEYS JSON array of private
-// JWKs (ES256 with a published JWKS), Secret the GOTRUE_JWT_SECRET HS256 secret
+// JWKs (ES256 or ES384 with a published JWKS), Secret the GOTRUE_JWT_SECRET HS256 secret
 // (the developer path, and the verify-only legacy key during a rotation), and
 // Issuer the `iss` claim minted into and required of this instance's tokens.
 // At least one of Keys/Secret must be set.

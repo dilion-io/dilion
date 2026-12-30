@@ -79,7 +79,8 @@ var conformancePairs = []conformancePair{
 // put on the wire through something other than a struct field.
 //
 // A property that upstream genuinely returns and we genuinely do not MUST NOT
-// be listed here — add the field instead.
+// be listed here — add the field instead. The only exceptions are the fields of
+// a feature Dilion has not implemented, and those say so.
 var knownSpecGaps = map[string]string{
 	"Error.weak_password": "not a struct field: HTTPError.MarshalJSON (password.go) synthesizes it from the " +
 		"*WeakPasswordError cause, mirroring upstream's handleResponseErrorWeakPassword, which likewise builds " +
@@ -95,6 +96,14 @@ var knownSpecGaps = map[string]string{
 
 	"OAuthClient.scope": "spec bug: upstream's oauthserver.OAuthServerClientResponse has no scope field and its " +
 		"handlers never set one, so no upstream response carries this property.",
+
+	// The one exception to the rule above: upstream v2.201.0 does return these.
+	// They describe private_key_jwt client authentication towards a custom
+	// provider, which Dilion does not implement. Publishing the fields without the
+	// capability would advertise it, so they arrive together with it.
+	"CustomOAuthProvider.client_auth_method": "unimplemented feature (private_key_jwt): Dilion always " +
+		"authenticates with the stored client secret, upstream's `client_secret`.",
+	"CustomOAuthProvider.client_assertion_audience": "unimplemented feature (private_key_jwt); only used with it.",
 }
 
 // ---- allow-list 2: our properties the spec does not declare -----------------

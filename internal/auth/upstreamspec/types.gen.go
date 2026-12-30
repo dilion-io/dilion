@@ -195,6 +195,24 @@ func (e CredentialRequestOptionsUserVerification) Valid() bool {
 	}
 }
 
+// Defines values for CustomOAuthProviderSchemaClientAuthMethod.
+const (
+	CustomOAuthProviderSchemaClientAuthMethodClientSecret  CustomOAuthProviderSchemaClientAuthMethod = "client_secret"
+	CustomOAuthProviderSchemaClientAuthMethodPrivateKeyJwt CustomOAuthProviderSchemaClientAuthMethod = "private_key_jwt"
+)
+
+// Valid indicates whether the value is a known member of the CustomOAuthProviderSchemaClientAuthMethod enum.
+func (e CustomOAuthProviderSchemaClientAuthMethod) Valid() bool {
+	switch e {
+	case CustomOAuthProviderSchemaClientAuthMethodClientSecret:
+		return true
+	case CustomOAuthProviderSchemaClientAuthMethodPrivateKeyJwt:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CustomOAuthProviderSchemaProviderType.
 const (
 	CustomOAuthProviderSchemaProviderTypeOauth2 CustomOAuthProviderSchemaProviderType = "oauth2"
@@ -447,6 +465,24 @@ func (e GetAdminCustomProvidersParamsType) Valid() bool {
 	}
 }
 
+// Defines values for PostAdminCustomProvidersJSONBodyClientAuthMethod.
+const (
+	PostAdminCustomProvidersJSONBodyClientAuthMethodClientSecret  PostAdminCustomProvidersJSONBodyClientAuthMethod = "client_secret"
+	PostAdminCustomProvidersJSONBodyClientAuthMethodPrivateKeyJwt PostAdminCustomProvidersJSONBodyClientAuthMethod = "private_key_jwt"
+)
+
+// Valid indicates whether the value is a known member of the PostAdminCustomProvidersJSONBodyClientAuthMethod enum.
+func (e PostAdminCustomProvidersJSONBodyClientAuthMethod) Valid() bool {
+	switch e {
+	case PostAdminCustomProvidersJSONBodyClientAuthMethodClientSecret:
+		return true
+	case PostAdminCustomProvidersJSONBodyClientAuthMethodPrivateKeyJwt:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PostAdminCustomProvidersJSONBodyProviderType.
 const (
 	PostAdminCustomProvidersJSONBodyProviderTypeOauth2 PostAdminCustomProvidersJSONBodyProviderType = "oauth2"
@@ -459,6 +495,24 @@ func (e PostAdminCustomProvidersJSONBodyProviderType) Valid() bool {
 	case PostAdminCustomProvidersJSONBodyProviderTypeOauth2:
 		return true
 	case PostAdminCustomProvidersJSONBodyProviderTypeOidc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PutAdminCustomProvidersIdentifierJSONBodyClientAuthMethod.
+const (
+	PutAdminCustomProvidersIdentifierJSONBodyClientAuthMethodClientSecret  PutAdminCustomProvidersIdentifierJSONBodyClientAuthMethod = "client_secret"
+	PutAdminCustomProvidersIdentifierJSONBodyClientAuthMethodPrivateKeyJwt PutAdminCustomProvidersIdentifierJSONBodyClientAuthMethod = "private_key_jwt"
+)
+
+// Valid indicates whether the value is a known member of the PutAdminCustomProvidersIdentifierJSONBodyClientAuthMethod enum.
+func (e PutAdminCustomProvidersIdentifierJSONBodyClientAuthMethod) Valid() bool {
+	switch e {
+	case PutAdminCustomProvidersIdentifierJSONBodyClientAuthMethodClientSecret:
+		return true
+	case PutAdminCustomProvidersIdentifierJSONBodyClientAuthMethodPrivateKeyJwt:
 		return true
 	default:
 		return false
@@ -1341,6 +1395,12 @@ type CustomOAuthProviderSchema struct {
 	// AuthorizationUrl OAuth 2.0 authorization endpoint (required for OAuth2 providers)
 	AuthorizationUrl *string `json:"authorization_url,omitempty"`
 
+	// ClientAssertionAudience Override for the aud claim of client assertions. Omitted when not set.
+	ClientAssertionAudience *string `json:"client_assertion_audience,omitempty"`
+
+	// ClientAuthMethod How the server authenticates to the provider's token endpoint. The client secret itself is never returned.
+	ClientAuthMethod *CustomOAuthProviderSchemaClientAuthMethod `json:"client_auth_method,omitempty"`
+
 	// ClientId OAuth client ID
 	ClientId  string     `json:"client_id"`
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -1401,6 +1461,9 @@ type CustomOAuthProviderSchema struct {
 	// UserinfoUrl OAuth 2.0 userinfo endpoint (required for OAuth2 providers)
 	UserinfoUrl *string `json:"userinfo_url,omitempty"`
 }
+
+// CustomOAuthProviderSchemaClientAuthMethod How the server authenticates to the provider's token endpoint. The client secret itself is never returned.
+type CustomOAuthProviderSchemaClientAuthMethod string
 
 // CustomOAuthProviderSchemaProviderType Type of OAuth provider
 type CustomOAuthProviderSchemaProviderType string
@@ -1468,6 +1531,7 @@ type MFAFactorSchema struct {
 	// - totp
 	// - phone
 	// - webauthn
+	// - recovery_code
 	FactorType       *string             `json:"factor_type,omitempty"`
 	FriendlyName     *string             `json:"friendly_name,omitempty"`
 	Id               *openapi_types.UUID `json:"id,omitempty"`
@@ -1480,6 +1544,45 @@ type MFAFactorSchema struct {
 	Status             *string    `json:"status,omitempty"`
 	UpdatedAt          *time.Time `json:"updated_at,omitempty"`
 	WebauthnCredential *string    `json:"webauthn_credential,omitempty"`
+}
+
+// MFARecoveryCodesSchema A freshly generated set of MFA recovery codes. Returned only by `POST /factors/recovery-codes` and `POST /factors/recovery-codes/regenerate`; the codes cannot be retrieved afterwards.
+type MFARecoveryCodesSchema struct {
+	// Codes The plaintext single-use codes in canonical form (16 characters by default). Show them to the user once.
+	Codes *[]string `json:"codes,omitempty"`
+
+	// FriendlyName Example: Recovery codes
+	FriendlyName *string `json:"friendly_name,omitempty"`
+
+	// Id ID of the user's `recovery_code` factor.
+	Id *openapi_types.UUID `json:"id,omitempty"`
+
+	// Total Number of codes in the set.
+	//
+	// Example: 10
+	Total *int `json:"total,omitempty"`
+
+	// Type Always `recovery_code`.
+	Type *string `json:"type,omitempty"`
+}
+
+// MFARecoveryCodesStatusSchema Enrollment status of the user's MFA recovery codes. Never contains code values.
+type MFARecoveryCodesStatusSchema struct {
+	// Id ID of the user's `recovery_code` factor.
+	Id *openapi_types.UUID `json:"id,omitempty"`
+
+	// Remaining Number of codes in the current set that have not been used yet.
+	//
+	// Example: 9
+	Remaining *int `json:"remaining,omitempty"`
+
+	// Total Number of codes in the current set.
+	//
+	// Example: 10
+	Total *int `json:"total,omitempty"`
+
+	// Type Always `recovery_code`.
+	Type *string `json:"type,omitempty"`
 }
 
 // OAuthClientSchema Represents an OAuth 2.1 client
@@ -1566,9 +1669,12 @@ type SSOProviderSchema struct {
 	Id   *openapi_types.UUID `json:"id,omitempty"`
 	Saml *struct {
 		AttributeMapping *SAMLAttributeMappingSchema `json:"attribute_mapping,omitempty"`
-		EntityId         *string                     `json:"entity_id,omitempty"`
-		MetadataUrl      *string                     `json:"metadata_url,omitempty"`
-		MetadataXml      *string                     `json:"metadata_xml,omitempty"`
+
+		// DedicatedScope When `true`, this provider's SAML ACS URL and entity ID are scoped to its own provider ID instead of the ones shared by all SAML providers in this project. The same signing key is still used. This cannot be changed once the provider is created.
+		DedicatedScope *bool   `json:"dedicated_scope,omitempty"`
+		EntityId       *string `json:"entity_id,omitempty"`
+		MetadataUrl    *string `json:"metadata_url,omitempty"`
+		MetadataXml    *string `json:"metadata_xml,omitempty"`
 	} `json:"saml,omitempty"`
 	SsoDomains *[]struct {
 		Domain *string `json:"domain,omitempty"`
@@ -1739,11 +1845,17 @@ type PostAdminCustomProvidersJSONBody struct {
 	// Example: https://provider.com/oauth/authorize
 	AuthorizationUrl *string `json:"authorization_url,omitempty"`
 
+	// ClientAssertionAudience Overrides the aud claim of client assertions, which defaults to the provider's issuer. Only allowed with client_auth_method 'private_key_jwt'.
+	ClientAssertionAudience *string `json:"client_assertion_audience,omitempty"`
+
+	// ClientAuthMethod How the server authenticates to the provider's token endpoint. 'private_key_jwt' sends a signed client assertion (RFC 7523) instead of a client secret. It is currently only available for OIDC providers, and only when client assertions are enabled on the server; otherwise the request is rejected with 400.
+	ClientAuthMethod *PostAdminCustomProvidersJSONBodyClientAuthMethod `json:"client_auth_method,omitempty"`
+
 	// ClientId OAuth client ID from the provider
 	ClientId string `json:"client_id"`
 
-	// ClientSecret OAuth client secret (will be encrypted at rest)
-	ClientSecret string `json:"client_secret"`
+	// ClientSecret OAuth client secret (will be encrypted at rest). Required when client_auth_method is 'client_secret', and must not be set when it is 'private_key_jwt'.
+	ClientSecret *string `json:"client_secret,omitempty"`
 
 	// CustomClaimsAllowlist Raw IdP claim keys to copy verbatim into the user's custom_claims (e.g. groups, org_id). For OIDC providers these are read from the ID token claims (falling back to the userinfo response when no ID token is returned); for OAuth2 providers they are read from the userinfo response. Empty preserves no non-standard claims.
 	//
@@ -1802,6 +1914,9 @@ type PostAdminCustomProvidersJSONBody struct {
 	UserinfoUrl *string `json:"userinfo_url,omitempty"`
 }
 
+// PostAdminCustomProvidersJSONBodyClientAuthMethod defines parameters for PostAdminCustomProviders.
+type PostAdminCustomProvidersJSONBodyClientAuthMethod string
+
 // PostAdminCustomProvidersJSONBodyProviderType defines parameters for PostAdminCustomProviders.
 type PostAdminCustomProvidersJSONBodyProviderType string
 
@@ -1819,10 +1934,16 @@ type PutAdminCustomProvidersIdentifierJSONBody struct {
 	// AuthorizationUrl OAuth 2.0 authorization endpoint (for OAuth2 providers)
 	AuthorizationUrl *string `json:"authorization_url,omitempty"`
 
+	// ClientAssertionAudience Overrides the aud claim of client assertions. An empty string clears the override. Only allowed for 'private_key_jwt' providers.
+	ClientAssertionAudience *string `json:"client_assertion_audience,omitempty"`
+
+	// ClientAuthMethod How the server authenticates to the provider's token endpoint. Switching to 'private_key_jwt' clears the stored client secret, and switching to 'client_secret' clears client_assertion_audience. 'private_key_jwt' is currently only available for OIDC providers, and only when client assertions are enabled on the server.
+	ClientAuthMethod *PutAdminCustomProvidersIdentifierJSONBodyClientAuthMethod `json:"client_auth_method,omitempty"`
+
 	// ClientId OAuth client ID
 	ClientId *string `json:"client_id,omitempty"`
 
-	// ClientSecret OAuth client secret (only provide if changing, will be encrypted)
+	// ClientSecret OAuth client secret (only provide if changing, will be encrypted). Required when switching client_auth_method to 'client_secret', and must not be set for 'private_key_jwt' providers.
 	ClientSecret *string `json:"client_secret,omitempty"`
 
 	// CustomClaimsAllowlist Raw IdP claim keys to copy verbatim into the user's custom_claims (e.g. groups, org_id). For OIDC providers these are read from the ID token claims (falling back to the userinfo response when no ID token is returned); for OAuth2 providers they are read from the userinfo response. Empty preserves no non-standard claims.
@@ -1861,6 +1982,9 @@ type PutAdminCustomProvidersIdentifierJSONBody struct {
 	// UserinfoUrl OAuth 2.0 userinfo endpoint (for OAuth2 providers)
 	UserinfoUrl *string `json:"userinfo_url,omitempty"`
 }
+
+// PutAdminCustomProvidersIdentifierJSONBodyClientAuthMethod defines parameters for PutAdminCustomProvidersIdentifier.
+type PutAdminCustomProvidersIdentifierJSONBodyClientAuthMethod string
 
 // PostAdminGenerateLinkJSONBody defines parameters for PostAdminGenerateLink.
 type PostAdminGenerateLinkJSONBody struct {
@@ -1962,11 +2086,14 @@ type PutAdminOauthClientsClientIdJSONBodyTokenEndpointAuthMethod string
 
 // PostAdminSsoProvidersJSONBody defines parameters for PostAdminSsoProviders.
 type PostAdminSsoProvidersJSONBody struct {
-	AttributeMapping *SAMLAttributeMappingSchema       `json:"attribute_mapping,omitempty"`
-	Domains          *[]string                         `json:"domains,omitempty"`
-	MetadataUrl      *string                           `json:"metadata_url,omitempty"`
-	MetadataXml      *string                           `json:"metadata_xml,omitempty"`
-	Type             PostAdminSsoProvidersJSONBodyType `json:"type"`
+	AttributeMapping *SAMLAttributeMappingSchema `json:"attribute_mapping,omitempty"`
+
+	// DedicatedScope When `true`, this provider's SAML ACS URL and entity ID are scoped to its own provider ID instead of the ones shared by all SAML providers in this project. The same signing key is still used. This cannot be changed once the provider is created.
+	DedicatedScope *bool                             `json:"dedicated_scope,omitempty"`
+	Domains        *[]string                         `json:"domains,omitempty"`
+	MetadataUrl    *string                           `json:"metadata_url,omitempty"`
+	MetadataXml    *string                           `json:"metadata_xml,omitempty"`
+	Type           PostAdminSsoProvidersJSONBodyType `json:"type"`
 }
 
 // PostAdminSsoProvidersJSONBodyType defines parameters for PostAdminSsoProviders.
@@ -1984,6 +2111,12 @@ type PutAdminSsoProvidersSsoProviderIdJSONBody struct {
 type GetAdminUsersParams struct {
 	Page    *int `form:"page,omitempty" json:"page,omitempty"`
 	PerPage *int `form:"per_page,omitempty" json:"per_page,omitempty"`
+}
+
+// DeleteAdminUsersUserIdJSONBody defines parameters for DeleteAdminUsersUserId.
+type DeleteAdminUsersUserIdJSONBody struct {
+	// ShouldSoftDelete Soft delete the user instead of permanently deleting their account.
+	ShouldSoftDelete *bool `json:"should_soft_delete,omitempty"`
 }
 
 // PutAdminUsersUserIdFactorsFactorIdJSONBody defines parameters for PutAdminUsersUserIdFactorsFactorId.
@@ -2023,6 +2156,20 @@ type PostFactorsJSONBodyFactorType string
 
 // PostFactors200JSONResponseBodyType defines parameters for PostFactors.
 type PostFactors200JSONResponseBodyType string
+
+// PostFactorsRecoveryCodesJSONBody defines parameters for PostFactorsRecoveryCodes.
+type PostFactorsRecoveryCodesJSONBody struct {
+	// FriendlyName Name shown in the user's factor list. Subject to the same per-user uniqueness rule as any other factor. Defaults to `Recovery codes` when omitted or blank.
+	FriendlyName *string `json:"friendly_name,omitempty"`
+}
+
+// PostFactorsRecoveryCodesVerifyJSONBody defines parameters for PostFactorsRecoveryCodesVerify.
+type PostFactorsRecoveryCodesVerifyJSONBody struct {
+	// Code The recovery code to redeem. Separators, whitespace and letter case are ignored.
+	//
+	// Example: K4M9-X7QP-2AB8-HT3Z
+	Code string `json:"code"`
+}
 
 // PostFactorsFactorIdChallengeJSONBody defines parameters for PostFactorsFactorIdChallenge.
 type PostFactorsFactorIdChallengeJSONBody struct {
@@ -2449,6 +2596,9 @@ type PostAdminSsoProvidersJSONRequestBody PostAdminSsoProvidersJSONBody
 // PutAdminSsoProvidersSsoProviderIdJSONRequestBody defines body for PutAdminSsoProvidersSsoProviderId for application/json ContentType.
 type PutAdminSsoProvidersSsoProviderIdJSONRequestBody PutAdminSsoProvidersSsoProviderIdJSONBody
 
+// DeleteAdminUsersUserIdJSONRequestBody defines body for DeleteAdminUsersUserId for application/json ContentType.
+type DeleteAdminUsersUserIdJSONRequestBody DeleteAdminUsersUserIdJSONBody
+
 // PutAdminUsersUserIdJSONRequestBody defines body for PutAdminUsersUserId for application/json ContentType.
 type PutAdminUsersUserIdJSONRequestBody = UserSchema
 
@@ -2457,6 +2607,12 @@ type PutAdminUsersUserIdFactorsFactorIdJSONRequestBody = PutAdminUsersUserIdFact
 
 // PostFactorsJSONRequestBody defines body for PostFactors for application/json ContentType.
 type PostFactorsJSONRequestBody PostFactorsJSONBody
+
+// PostFactorsRecoveryCodesJSONRequestBody defines body for PostFactorsRecoveryCodes for application/json ContentType.
+type PostFactorsRecoveryCodesJSONRequestBody PostFactorsRecoveryCodesJSONBody
+
+// PostFactorsRecoveryCodesVerifyJSONRequestBody defines body for PostFactorsRecoveryCodesVerify for application/json ContentType.
+type PostFactorsRecoveryCodesVerifyJSONRequestBody PostFactorsRecoveryCodesVerifyJSONBody
 
 // PostFactorsFactorIdChallengeJSONRequestBody defines body for PostFactorsFactorIdChallenge for application/json ContentType.
 type PostFactorsFactorIdChallengeJSONRequestBody PostFactorsFactorIdChallengeJSONBody

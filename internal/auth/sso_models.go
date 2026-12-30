@@ -4,7 +4,8 @@ package auth
 //
 // Reproduces github.com/supabase/auth/internal/models/sso.go (SSOProvider,
 // SAMLProvider, SSODomain, SAMLAttributeMapping, SAMLRelayState and their
-// finders) on top of migration 0113_auth_sso_saml.sql.
+// finders) on top of migrations 0113_auth_sso_saml.sql and
+// 0123_auth_saml_dedicated_scope.sql.
 //
 // The JSON tags are the compatibility contract of GET/POST/PUT
 // /admin/sso/providers — supabase-js and the Supabase CLI decode exactly these
@@ -19,7 +20,8 @@ package auth
 //	     "metadata_xml": "...",        (omitted when blanked for a listing)
 //	     "metadata_url": "...",        (omitted when unset)
 //	     "attribute_mapping": {"keys": {...}},
-//	     "name_id_format": "..."       (omitted when unset)
+//	     "name_id_format": "...",      (omitted when unset)
+//	     "dedicated_scope": true|false (omitted when unset)
 //	  },
 //	  "domains": [{"domain": "example.com"}, ...],
 //	  "created_at": "...", "updated_at": "..."
@@ -77,8 +79,8 @@ const (
 
 // ---- upstream defaults that Config does not carry --------------------------
 
-// Config.SAML only carries {Enabled, PrivateKey} (conf.go, which this feature
-// must not extend), so the remaining upstream knobs are compiled in at their
+// Config.SAML only carries {Enabled, PrivateKey, CertificateHost} (conf.go), so
+// the remaining upstream knobs are compiled in at their
 // upstream default. Each one is an operator-visible value; if they ever need to
 // become configurable, they belong on conf.SAMLConfiguration next to
 // Enabled/PrivateKey, spelled GOTRUE_SAML_*.
@@ -206,6 +208,10 @@ type SAMLProvider struct {
 
 	NameIDFormat *string `json:"name_id_format,omitempty"`
 
+	// DedicatedScope is fixed at creation: flipping it changes the EntityID this
+	// SP presents, which would break the connection at the IdP. NULL is false.
+	DedicatedScope *bool `json:"dedicated_scope,omitempty"`
+
 	CreatedAt time.Time `json:"-"`
 	UpdatedAt time.Time `json:"-"`
 }
@@ -240,6 +246,21 @@ func (p *SSOProvider) IsEnabled() bool {
 	return p == nil || p.Disabled == nil || !*p.Disabled
 }
 
+// HasDedicatedScope is upstream's SSOProvider.HasDedicatedScope: whether the
+// provider's EntityID and ACS URL carry its own id instead of being the ones all
+// SAML providers share. The signing key is the shared one either way.
+func (p *SSOProvider) HasDedicatedScope() bool {
+	return p.SAMLProvider.DedicatedScope != nil && *p.SAMLProvider.DedicatedScope
+}
+
+// samlScope is the scope newSAMLServiceProvider builds the provider's SP with.
+func (p *SSOProvider) samlScope() string {
+	if p.HasDedicatedScope() {
+		return p.ID
+	}
+	return sharedSAMLScope
+}
+
 // samlRelayState is one auth.saml_relay_states row
 // (upstream models.SAMLRelayState). It is server-side state only and never
 // serialized to a client.
@@ -263,7 +284,7 @@ func (s *samlRelayState) IsExpired(now time.Time, validity time.Duration) bool {
 
 const ssoProviderColumns = `p.id::text, p.resource_id, p.disabled, p.created_at, p.updated_at,
 	s.id::text, s.entity_id, s.metadata_xml, s.metadata_url,
-	coalesce(s.attribute_mapping, '{}'::jsonb), s.name_id_format, s.created_at, s.updated_at`
+	coalesce(s.attribute_mapping, '{}'::jsonb), s.name_id_format, s.dedicated_scope, s.created_at, s.updated_at`
 
 const ssoProviderFrom = ` from auth.sso_providers p
 	join auth.saml_providers s on s.sso_provider_id = p.id `
@@ -278,7 +299,7 @@ func scanSSOProvider(row pgx.Row) (*SSOProvider, error) {
 	)
 	err := row.Scan(&p.ID, &rid, &p.Disabled, &createdAt, &updatedAt,
 		&p.SAMLProvider.ID, &p.SAMLProvider.EntityID, &p.SAMLProvider.MetadataXML, &metadataURL,
-		&attributeMapping, &nameIDFormat, &samlCreatedAt, &samlUpdatedAt)
+		&attributeMapping, &nameIDFormat, &p.SAMLProvider.DedicatedScope, &samlCreatedAt, &samlUpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -454,10 +475,10 @@ func insertSSOProvider(ctx context.Context, tx querier, p *SSOProvider, now time
 	if _, err := tx.Exec(ctx, `
 		insert into auth.saml_providers
 			(id, sso_provider_id, entity_id, metadata_xml, metadata_url,
-			 attribute_mapping, name_id_format, created_at, updated_at)
-		values ($1::uuid, $2::uuid, $3, $4, $5, $6::jsonb, $7, $8, $8)`,
+			 attribute_mapping, name_id_format, dedicated_scope, created_at, updated_at)
+		values ($1::uuid, $2::uuid, $3, $4, $5, $6::jsonb, $7, $8, $9, $9)`,
 		p.SAMLProvider.ID, p.ID, p.SAMLProvider.EntityID, p.SAMLProvider.MetadataXML,
-		p.SAMLProvider.MetadataURL, mapping, p.SAMLProvider.NameIDFormat, now); err != nil {
+		p.SAMLProvider.MetadataURL, mapping, p.SAMLProvider.NameIDFormat, p.SAMLProvider.DedicatedScope, now); err != nil {
 		return err
 	}
 

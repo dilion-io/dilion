@@ -397,3 +397,42 @@ func TestDeletionReauthWindowFromEnv(t *testing.T) {
 		t.Error("a negative window was accepted")
 	}
 }
+
+func TestOTPShapeFromEnv(t *testing.T) {
+	// Lengths outside 6..64 fall back to the default, for all three senders.
+	for in, want := range map[string]int{"5": 6, "6": 6, "11": 11, "64": 64, "65": 6} {
+		t.Setenv("DILION_AUTH_MAILER_OTP_LENGTH", in)
+		t.Setenv("GOTRUE_SMS_OTP_LENGTH", in)
+		t.Setenv("DILION_AUTH_MFA_PHONE_OTP_LENGTH", in)
+		c, err := LoadConfig()
+		if err != nil {
+			t.Fatalf("LoadConfig(%s): %v", in, err)
+		}
+		if c.Mailer.OTPLength != want || c.SMS.OTPLength != want || c.MFA.PhoneOTPLength != want {
+			t.Errorf("length %s = %d/%d/%d, want %d", in, c.Mailer.OTPLength, c.SMS.OTPLength, c.MFA.PhoneOTPLength, want)
+		}
+	}
+
+	if got := DefaultConfig().OTPCharacterSet; got != "" && got != DefaultOTPCharacterSet {
+		t.Errorf("default set = %q", got)
+	}
+	for in, want := range map[string]string{
+		"0123456789":             "0123456789",
+		"00112233445566778899αα": "0123456789α", // a repeat would come up more often
+	} {
+		t.Setenv("GOTRUE_OTP_CHARACTER_SET", in)
+		c, err := LoadConfig()
+		if err != nil {
+			t.Fatalf("LoadConfig(%q): %v", in, err)
+		}
+		if c.OTPCharacterSet != want {
+			t.Errorf("set %q = %q, want %q", in, c.OTPCharacterSet, want)
+		}
+	}
+	for _, bad := range []string{"012345678", "0123456788", "αβγδε", "0123456789\xff"} {
+		t.Setenv("GOTRUE_OTP_CHARACTER_SET", bad)
+		if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "OTP_CHARACTER_SET") {
+			t.Errorf("LoadConfig(%q) = %v, want an error naming OTP_CHARACTER_SET", bad, err)
+		}
+	}
+}

@@ -50,7 +50,7 @@ func oauthAppTokens(t *testing.T, env *oauthEnv, email string) (OAuthTokenRespon
 }
 
 // An application the user authorized for some scopes holds those scopes, not
-// the account: its token may read the user and sign out, nothing more, and its
+// the account: its token may read the user, nothing more, and its
 // refresh token cannot be turned into the user's own session at /token.
 func TestOAuthAppTokenStaysAnApplicationToken(t *testing.T) {
 	env := newOAuthEnv(t, nil)

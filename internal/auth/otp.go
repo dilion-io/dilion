@@ -22,6 +22,7 @@ package auth
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -183,6 +184,18 @@ func (a *api) sendMagicLinkTo(w http.ResponseWriter, r *http.Request, params *Ma
 		return internalServerError("Database error finding user").withInternal(err)
 	}
 	isNewUser := existing == nil || existing.EmailConfirmedAt == nil
+
+	// Whoever set a password on this unconfirmed account may not own the address;
+	// the person about to confirm it does. Committed on its own, as upstream: if
+	// the mail below is refused for frequency, the owner may still confirm through
+	// the signup mail they already have, and the password must be gone by then.
+	if existing != nil && isNewUser {
+		if cerr := a.inTx(ctx, func(tx pgx.Tx) error {
+			return a.dropUnconfirmedPassword(ctx, tx, existing.ID, a.now())
+		}); cerr != nil {
+			return cerr
+		}
+	}
 
 	// Creating an account needs the validating BeforeSignup hook and a password
 	// hash, both of which must happen outside the transaction.
@@ -383,6 +396,21 @@ func (a *api) smsOTP(w http.ResponseWriter, r *http.Request, params *OtpParams) 
 		return sendJSON(w, http.StatusOK, map[string]any{})
 	}
 	return sendJSON(w, http.StatusOK, smsResponse(messageID))
+}
+
+// dropUnconfirmedPassword is clearUnconfirmedPassword plus a log line, so an
+// operator asked "why did my password stop working" can find the answer
+// (upstream records the same event with reason unconfirmed_password_cleared).
+func (a *api) dropUnconfirmedPassword(ctx context.Context, tx querier, userID string, now time.Time) error {
+	cleared, err := clearUnconfirmedPassword(ctx, tx, userID, now)
+	if err != nil {
+		return internalServerError("Database error updating user").withInternal(err)
+	}
+	if cleared {
+		a.log.InfoContext(ctx, "auth: removed a password set before the email was confirmed",
+			slog.String("user_id", userID), slog.String("reason", "unconfirmed_password_cleared"))
+	}
+	return nil
 }
 
 // ---- shared account creation ----------------------------------------------

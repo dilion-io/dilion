@@ -10,21 +10,21 @@ to both; responses are normalised (volatile ids/timestamps/tokens scrubbed) and
 diffed structurally. A diff that matches an entry in [`deviations.yaml`](./deviations.yaml)
 is downgraded from **FAIL** to **KNOWN**; anything else fails the test.
 
-> Historical baseline against `supabase/auth:v2.196.0` (not a live support table), both profiles
+> Baseline against `supabase/auth:v2.201.0` (not a live support table), both profiles
 > green (0 FAIL):
 >
 > | profile | how it runs | ops exercised | result |
 > | --- | --- | --- | --- |
-> | **default** (flags off) | `compose.parity.yml` | **36 / 69 (52.2%)** | PASS · 67 KNOWN |
-> | **flagged** (`PARITY_FLAGS=1`) | `+ compose.parity.flags.yml` | **51 / 69 (73.9%)** | PASS · 76 KNOWN |
+> | **default** (flags off) | `compose.parity.yml` | **36 / 75 (48.0%)** | PASS · 68 KNOWN |
+> | **flagged** (`PARITY_FLAGS=1`) | `+ compose.parity.flags.yml` | **51 / 75 (68.0%)** | PASS · 77 KNOWN |
 >
-> The flagged run is a **superset** — 51 of the 69 curated operations are covered
-> in all (up from the original 12 / 17.4%). Coverage grew via three mechanisms:
+> The flagged run is a **superset** — 51 of the 75 curated operations are covered
+> in all. Coverage grew via three mechanisms:
 > single-request `scenario`s, multi-step `flow`s (flows_test.go — admin lifecycle,
 > the full MFA/TOTP enrol→challenge→verify→aal2 chain, admin factors, and
 > `generate_link`→`verify` OTP redemption without an inbox), and a matched
 > feature-flag twin overlay (OAuth 2.1 server, passkeys, manual linking). The
-> remaining 18 ops each need a capability the harness deliberately does not fake
+> remaining 24 ops mostly need a capability the harness deliberately does not fake
 > (software WebAuthn authenticator, signed SAML assertion, scriptable consent
 > cookie, stubbed external IdP) — see the coverage section and the TODO scaffold
 > in harness_test.go.
@@ -58,7 +58,7 @@ with `make parity-test PARITY_FLAGS=0 PARITY_SUMMARY_FILE=/tmp/parity-summary.md
                                 │ http://localhost:8787/auth/v1                           │ http://localhost:9999
                                 ▼                                                         ▼
                     ┌───────────────────────┐                             ┌───────────────────────────────┐
-                    │  Dilion               │   identical twinned config  │  GoTrue  supabase/auth:v2.196.0│
+                    │  Dilion               │   identical twinned config  │  GoTrue  supabase/auth:v2.201.0│
                     │  (Dockerfile.dilion   │◄───────  same JWT secret ───►│  (published image)            │
                     │   or `go run`)        │          same SITE_URL       │  gotrue migrate → gotrue serve │
                     │  self-migrates on boot│          same feature flags  │  (migrate is a SEPARATE step)  │
@@ -86,7 +86,7 @@ base, which is what makes the two mounts comparable.
 
 The canonical image is Docker Hub **`supabase/gotrue`** (the repo kept the old
 name after the project renamed to `auth`); `supabase/auth` mirrors it. Pin
-**`v2.196.0`**.
+**`v2.201.0`**.
 
 Three hard-won facts, all **verified in this environment**:
 
@@ -114,7 +114,7 @@ docker run --rm --network <net> \
   -e API_EXTERNAL_URL=http://localhost:9999 \
   -e GOTRUE_SITE_URL=http://localhost:3000 \
   -e GOTRUE_JWT_SECRET=<shared-secret> \
-  supabase/auth:v2.196.0 gotrue migrate
+  supabase/auth:v2.201.0 gotrue migrate
 
 # serve
 docker run -d --name gotrue --network <net> -p 9999:9999 \
@@ -126,7 +126,7 @@ docker run -d --name gotrue --network <net> -p 9999:9999 \
   -e GOTRUE_JWT_SECRET=<shared-secret> \
   -e GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated \
   -e GOTRUE_MAILER_AUTOCONFIRM=true -e GOTRUE_EXTERNAL_EMAIL_ENABLED=true \
-  supabase/auth:v2.196.0 gotrue serve
+  supabase/auth:v2.201.0 gotrue serve
 ```
 
 [`compose.parity.yml`](./compose.parity.yml) wires all of this — a one-shot
@@ -263,7 +263,7 @@ entry:
   aspect: body-field          # status | body-field | header | redirect | error-shape | jwt-claim
   field: version              # substring-matched against the differ's diff path ("" = whole response)
   dilion:   "0.1.0"
-  upstream: "the GoTrue release string, e.g. v2.196.0"
+  upstream: "the GoTrue release string, e.g. v2.201.0"
   reason:   "volatile build identifier; scrubbed before diffing"
   source:   internal/auth/auth.go:34   # the in-code Deviation comment, or "empirical"
 ```
@@ -341,7 +341,7 @@ parity-down:          ## tear the stack down and drop the throwaway volumes
 
 ## What is covered, and reaching full coverage
 
-**Covered — 51/69 (73.9%), all green** (the `PARITY_FLAGS=1` flagged run; the
+**Covered — 51/75 (68.0%), all green** (the `PARITY_FLAGS=1` flagged run; the
 default flags-off run covers 36 of these). Grouped by how they are exercised:
 
 - **Core / discovery:** `authHealth`, `authSettings`, `authJwks`,
@@ -373,20 +373,38 @@ default flags-off run covers 36 of these). Grouped by how they are exercised:
 - **Passkeys (`PARITY_FLAGS=1`, options only):** `authPasskeyList`,
   `authPasskeyRegistrationOptions`, `authPasskeyAuthenticationOptions`.
 
-**Remaining 18 (each blocked by a capability the harness does not fake)** — the
+**Remaining 24 (most blocked by a capability the harness does not fake)** — the
 `harness_test.go` TODO scaffold and the coverage report list these live:
 
 | group | ops | blocker |
 | --- | --- | --- |
 | Passkey ceremony | `authPasskeyRegistrationVerify`, `authPasskeyAuthenticationVerify`, `authPasskeyUpdate`, `authPasskeyDelete`, `authAdminPasskeyList`, `authAdminPasskeyDelete` | a software WebAuthn authenticator to sign the ceremony / enrol a credential |
 | OAuth consent + grants | `authOAuthGetAuthorization`, `authOAuthConsent`, `authListOAuthGrants`, `authRevokeOAuthGrant` | a scriptable browser/consent session cookie to reach the consent screen and record a grant |
-| OAuth authorize POST | `authOAuthAuthorizePost` | upstream v2.196.0 has no POST `/oauth/authorize` (405); Dilion-only capability — nothing to differentially test |
+| OAuth authorize POST | `authOAuthAuthorizePost` | upstream v2.201.0 has no POST `/oauth/authorize` (405); Dilion-only capability — nothing to differentially test |
 | External callback | `authExternalCallbackGet`, `authExternalCallbackPost` | a stubbed external OAuth provider returning a signed state+code |
 | SSO provider CRUD | `authAdminCreateSSOProvider`, `authAdminGetSSOProvider`, `authAdminUpdateSSOProvider`, `authAdminDeleteSSOProvider` | valid SAML IdP metadata (a malformed doc diverges 400 vs 500); list IS covered |
-| SAML ACS | `authSamlAcs` | a signed SAML assertion posted to the ACS URL |
+| SAML ACS | `authSamlAcs`, `authSamlProviderAcs` | a signed SAML assertion posted to the ACS URL |
+| Dedicated-scope metadata | `authSamlProviderMetadata` | a registered provider, i.e. the SSO provider CRUD above |
+| Auth hooks admin | `authAdminListHooks`, `authAdminGetHook`, `authAdminPutHook`, `authAdminDeleteHook` | Dilion-only: upstream configures hooks by environment, so there is nothing to compare |
+
+### Known differences from v2.201.0 that no scenario shows
+
+An all-green run means the scenarios agree, not that the servers do. These were
+found by reading upstream's changes since v2.196.0 and are not implemented:
+
+- Password and passkey-name limits count bytes here, characters upstream (a
+  three-character Korean password passes a minimum of six).
+- After an MFA step-up, Dilion ends the user's OAuth application sessions and
+  keeps sessions without an `aal`; upstream does the reverse.
+- A token that names a `client_id` but no session is accepted by `GET`/`PUT /user`.
+- Mixed-case spellings of reserved parameters (`Redirect_URI`) are forwarded to
+  the provider by `/authorize`.
+- MFA recovery codes, `private_key_jwt` client authentication towards custom
+  providers, and the experimental
+  `GOTRUE_EXPERIMENTAL_REJECT_UNVERIFIED_EMAIL_IN_USE_ENABLED`.
 
 Filling one in is mechanical: add a `scenario{}` (single request) or a `flow{}`
 (stateful sequence with `capture`/substitution) — run it, the differ shows what
 diverges, then add any genuinely-new intentional difference to `deviations.yaml`
-(never loosen the differ). The goal is 69/69 with every non-green diff either
+(never loosen the differ). The goal is 75/75 with every non-green diff either
 fixed in Dilion or catalogued as a deviation.

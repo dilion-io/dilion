@@ -482,17 +482,7 @@ func (a *api) updateUserEmailFromIdentities(ctx context.Context, tx querier, u *
 
 	// Tokens and pending changes were issued against the OLD address and can no
 	// longer be trusted (upstream ClearAllPendingTokens).
-	if err := clearAllOneTimeTokens(ctx, tx, u.ID); err != nil {
-		return nil, internalServerError("Database error clearing tokens").withInternal(err)
-	}
-	if _, err := updateUserFields(ctx, tx, u.ID, now, map[string]any{
-		"confirmation_token":         "",
-		"recovery_token":             "",
-		"email_change_token_current": "",
-		"email_change_token_new":     "",
-		"email_change":               "",
-		"reauthentication_token":     "",
-	}); err != nil {
+	if err := clearPendingTokensAndChanges(ctx, tx, u.ID, now); err != nil {
 		return nil, internalServerError("Database error clearing tokens").withInternal(err)
 	}
 	return updated, nil

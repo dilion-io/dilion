@@ -268,6 +268,25 @@ func (a *api) updateUser(w http.ResponseWriter, r *http.Request) error {
 				return internalServerError("Database error updating user").withInternal(uerr)
 			}
 
+			// A link or code mailed before the credentials changed must not sign
+			// anyone in after it: the recovery mail an attacker requested outlives
+			// the password change meant to lock them out, and the one sent to a
+			// replaced address outlives the replacement. This runs BEFORE the
+			// confirmations below, which mint the tokens this request asked for.
+			emailReplaced := newEmail != "" && !confirmEmailChange
+			if passwordChanged || emailReplaced {
+				clearTokens := clearPendingTokens
+				if emailReplaced {
+					clearTokens = clearPendingTokensAndChanges
+				}
+				if cerr := clearTokens(ctx, tx, user.ID, now); cerr != nil {
+					return internalServerError("Error revoking pending tokens").withInternal(cerr)
+				}
+				if updated, uerr = findUserByID(ctx, tx, user.ID); uerr != nil {
+					return internalServerError("Error refetching user").withInternal(uerr)
+				}
+			}
+
 			if confirmEmailChange {
 				if pkce {
 					if ferr := a.startEmailChangeFlowState(ctx, tx, params, user.ID, now); ferr != nil {
