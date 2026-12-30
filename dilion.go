@@ -115,6 +115,7 @@ const (
 
 type config struct {
 	dsn           string
+	migrationDSN  func(ctx context.Context, instanceID string) (string, error)
 	pool          *pgxpool.Pool
 	kms           ports.KMS
 	mailer        ports.Mailer
@@ -165,6 +166,20 @@ func WithDSN(dsn string) Option { return func(c *config) { c.dsn = dsn } }
 // WithPool injects an existing pool. The caller keeps ownership: Close does not
 // close a pool it did not create.
 func WithPool(p *pgxpool.Pool) Option { return func(c *config) { c.pool = p } }
+
+// WithMigrationDSN makes Migrate and MigrateInstance connect with the DSN fn
+// returns for the instance instead of through its pool. The connection is
+// opened for the run and closed after it. An empty DSN keeps the pool. Use it
+// to migrate past a connection pooler (its query timeout applies to a long
+// migration too), or with a role that may change the schema while the server's
+// own may not.
+//
+// The DSN must lead to the same database as the pool. Tables belong to the role
+// that created them, so with separate roles the server's needs privileges on
+// them and BYPASSRLS; docs/multi-instance.md has the statements.
+func WithMigrationDSN(fn func(ctx context.Context, instanceID string) (string, error)) Option {
+	return func(c *config) { c.migrationDSN = fn }
+}
 
 // WithKMS replaces the default AES-256-GCM local KMS (AWS KMS, Vault, HSM...).
 func WithKMS(k ports.KMS) Option { return func(c *config) { c.kms = k } }
@@ -856,14 +871,35 @@ func (s *Server) PoolFor(ctx context.Context) (*pgxpool.Pool, error) {
 // place. Background work needs no separate step either: Start re-scans the
 // instance list periodically and picks the instance up on its own.
 func (s *Server) MigrateInstance(ctx context.Context, id string) error {
-	pool, err := s.instances.PoolFor(ctx, id)
+	pool, done, err := s.migrationPool(ctx, id)
 	if err != nil {
 		return fmt.Errorf("dilion: migrate instance %q: %w", id, err)
 	}
+	defer done()
 	if err := store.Migrate(ports.ContextWithInstance(ctx, id), pool, s.log); err != nil {
 		return fmt.Errorf("dilion: migrate instance %q: %w", id, err)
 	}
 	return nil
+}
+
+// migrationPool returns the pool to migrate an instance through, and what to
+// call when finished with it.
+func (s *Server) migrationPool(ctx context.Context, id string) (*pgxpool.Pool, func(), error) {
+	if s.cfg.migrationDSN != nil {
+		dsn, err := s.cfg.migrationDSN(ctx, id)
+		if err != nil {
+			return nil, nil, fmt.Errorf("migration DSN: %w", err)
+		}
+		if dsn != "" {
+			pool, err := store.Connect(ctx, dsn)
+			if err != nil {
+				return nil, nil, fmt.Errorf("migration DSN: %w", err)
+			}
+			return pool, pool.Close, nil
+		}
+	}
+	pool, err := s.instances.PoolFor(ctx, id)
+	return pool, func() {}, err
 }
 
 // Migrate applies pending schema migrations to every instance the resolver

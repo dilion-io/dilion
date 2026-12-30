@@ -4,6 +4,8 @@
 // Configuration (environment):
 //
 //	DILION_DSN            Postgres connection string (required)
+//	DILION_MIGRATION_DSN  connection string for the migrations run at startup, e.g.
+//	                      past a connection pooler (default DILION_DSN)
 //	DILION_JWT_SECRET     HS256 secret for the /auth/v1 surface
 //	DILION_MASTER_KEY     base64-encoded 32-byte KEK for the built-in KMS
 //	DILION_ADDR           listen address (default :8787)
@@ -54,6 +56,11 @@ func run() error {
 	}
 
 	opts := []dilion.Option{dilion.WithDSN(dsn)}
+	if mdsn := os.Getenv("DILION_MIGRATION_DSN"); mdsn != "" {
+		opts = append(opts, dilion.WithMigrationDSN(func(context.Context, string) (string, error) {
+			return mdsn, nil
+		}))
+	}
 	if addr := os.Getenv("DILION_ADDR"); addr != "" {
 		opts = append(opts, dilion.WithAddr(addr))
 	}
