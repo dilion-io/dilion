@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,10 +49,13 @@ const (
 	// DefaultAccessTokenTTL matches gotrue's default JWT_EXP (3600s).
 	DefaultAccessTokenTTL = time.Hour
 
-	// AlgES256 is the asymmetric signing algorithm Dilion uses. Upstream also
-	// supports RS256/RS512/EdDSA; Dilion deliberately ships ES256 only — one
-	// curve, small keys, small tokens (project decision, not upstream parity).
+	// AlgES256 and AlgES384 are the asymmetric signing algorithms Dilion uses:
+	// ES256 is the default (small keys, small tokens), ES384 is for deployments
+	// whose policy asks for a 192-bit security level. Upstream also supports
+	// RS256/RS512/ES512/EdDSA; Dilion deliberately ships these two only (project
+	// decision, not upstream parity).
 	AlgES256 = "ES256"
+	AlgES384 = "ES384"
 	// AlgHS256 is the legacy symmetric algorithm (GOTRUE_JWT_SECRET).
 	AlgHS256 = "HS256"
 
@@ -76,9 +80,26 @@ var reservedClaims = map[string]struct{}{
 
 // ---- key material ----------------------------------------------------------
 
-// ecKey is one parsed EC (P-256) key of Config.JWT.Keys. priv is nil for a
-// verify-only key (no `d` member, or key_ops without "sign").
+// ecAlgorithm is one supported pair of curve and JOSE algorithm. RFC 7518 §3.4
+// ties the two together, so a key's curve decides the only algorithm it may sign
+// or verify.
+type ecAlgorithm struct {
+	method *jwt.SigningMethodECDSA
+	curve  elliptic.Curve
+}
+
+func (e *ecAlgorithm) alg() string { return e.method.Alg() }
+func (e *ecAlgorithm) crv() string { return e.curve.Params().Name }
+
+var ecAlgorithms = []*ecAlgorithm{
+	{method: jwt.SigningMethodES256, curve: elliptic.P256()},
+	{method: jwt.SigningMethodES384, curve: elliptic.P384()},
+}
+
+// ecKey is one parsed EC key of Config.JWT.Keys. priv is nil for a verify-only
+// key (no `d` member).
 type ecKey struct {
+	*ecAlgorithm
 	kid  string
 	priv *ecdsa.PrivateKey
 	pub  *ecdsa.PublicKey
@@ -102,18 +123,19 @@ type PublicJWK struct {
 //
 // # Signing
 //
-// When Config.JWT.Keys contains an ES256 key whose key_ops include "sign"
-// (upstream's GOTRUE_JWT_KEYS contract), tokens are signed ES256 and carry that
-// key's `kid` in the JOSE header. Otherwise the service falls back to HS256 with
+// When Config.JWT.Keys contains an EC key whose key_ops include "sign"
+// (upstream's GOTRUE_JWT_KEYS contract), tokens are signed with it — ES256 for a
+// P-256 key, ES384 for a P-384 one — and carry its `kid` in the JOSE header. Otherwise the service falls back to HS256 with
 // Config.JWT.Secret — the zero-configuration developer path, where only
 // DILION_JWT_SECRET is set.
 //
 // # Verifying
 //
-// Verification accepts BOTH: an ES256 token is checked against the public part
-// of the configured key set (selected by `kid`, or tried against every key when
-// the header carries none), and an HS256 token against the legacy secret. That
-// is what makes a rotation from HS256 to ES256 non-breaking: tokens issued
+// Verification accepts BOTH: an ES256/ES384 token is checked against the public
+// part of the configured keys of that algorithm (selected by `kid`, or tried
+// against each when the header carries none), and an HS256 token against the
+// legacy secret. That is what makes a rotation from HS256 to ES256, or from
+// ES256 to ES384, non-breaking: tokens issued
 // before the switch keep verifying until they expire. WithValidMethods is
 // restricted to exactly the algorithms the configuration can actually verify,
 // so `alg: none` and key-confusion attacks are rejected.
@@ -123,7 +145,8 @@ type PublicJWK struct {
 // Config.JWT.Keys is an ordered set; exactly one member carries key_ops
 // ["sign"] (enforced by Config.Validate). To rotate:
 //
-//  1. Mint a new key (`go run ./cmd/genkey`) and append it to
+//  1. Mint a new key (`go run ./cmd/genkey`, `-alg ES384` for P-384) and
+//     append it to
 //     DILION_AUTH_JWT_KEYS with key_ops ["verify"]. Deploy. The new key
 //     is now published in JWKS and accepted by every replica, but nothing signs
 //     with it yet.
@@ -139,10 +162,10 @@ type PublicJWK struct {
 // It implements both ports.TokenSigner and ports.TokenVerifier; internal/api
 // consumes it through those interfaces.
 type TokenService struct {
-	// secret is the legacy HS256 key: the signing key when no ES256 key set is
+	// secret is the legacy HS256 key: the signing key when no EC key set is
 	// configured, and always a verification key when it is set.
 	secret []byte
-	// sign is the active ES256 signing key; nil in HS256 mode.
+	// sign is the active EC signing key; nil in HS256 mode.
 	sign *ecKey
 	// verify holds every configured EC key, in configuration order.
 	verify []ecKey
@@ -159,12 +182,12 @@ var (
 )
 
 // NewTokenService builds the token service from the /auth/v1 configuration:
-// ES256 when cfg.JWT.Keys holds a signing key, HS256 with cfg.JWT.Secret
+// ES256/ES384 when cfg.JWT.Keys holds a signing key, HS256 with cfg.JWT.Secret
 // otherwise. A nil cfg means DefaultConfig().
 //
-// It fails when the key set is present but unusable (non-EC curve, malformed
+// It fails when the key set is present but unusable (unsupported curve, malformed
 // coordinates, signing key without a private scalar). A configuration with
-// neither an ES256 key nor a secret is accepted here — Sign and Verify then
+// neither an EC key nor a secret is accepted here — Sign and Verify then
 // report the missing key — because tests and read-only mounts legitimately
 // construct one.
 func NewTokenService(cfg *Config) (*TokenService, error) {
@@ -253,14 +276,25 @@ func NewTokenServiceHS(secret []byte) *TokenService {
 	}
 }
 
-// parseECJWK converts one configured JWK into an EC key pair. Only P-256 is
-// accepted: Dilion signs ES256 and nothing else.
-func parseECJWK(k JWK) (ecKey, error) {
-	if k.Curve != "" && k.Curve != "P-256" {
-		return ecKey{}, fmt.Errorf("unsupported curve %q, Dilion signs ES256 (P-256)", k.Curve)
+// ecAlgorithmOf picks the algorithm of a JWK from whichever of `crv` and `alg`
+// it carries (P-256 when it carries neither), and refuses a pair that disagrees.
+func ecAlgorithmOf(k JWK) (*ecAlgorithm, error) {
+	if k.Curve == "" && k.Algorithm == "" {
+		return ecAlgorithms[0], nil
 	}
-	if k.Algorithm != "" && k.Algorithm != AlgES256 {
-		return ecKey{}, fmt.Errorf("unsupported alg %q, Dilion signs %s", k.Algorithm, AlgES256)
+	for _, e := range ecAlgorithms {
+		if (k.Curve == "" || k.Curve == e.crv()) && (k.Algorithm == "" || k.Algorithm == e.alg()) {
+			return e, nil
+		}
+	}
+	return nil, fmt.Errorf("unsupported curve %q with alg %q, Dilion signs ES256 (P-256) or ES384 (P-384)", k.Curve, k.Algorithm)
+}
+
+// parseECJWK converts one configured JWK into an EC key pair.
+func parseECJWK(k JWK) (ecKey, error) {
+	algorithm, err := ecAlgorithmOf(k)
+	if err != nil {
+		return ecKey{}, err
 	}
 	x, err := decodeCoordinate(k.X)
 	if err != nil {
@@ -270,17 +304,17 @@ func parseECJWK(k JWK) (ecKey, error) {
 	if err != nil {
 		return ecKey{}, fmt.Errorf("member \"y\": %w", err)
 	}
-	pub := &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}
+	pub := &ecdsa.PublicKey{Curve: algorithm.curve, X: x, Y: y}
 	if !pub.Curve.IsOnCurve(pub.X, pub.Y) {
-		return ecKey{}, errors.New("public point is not on P-256")
+		return ecKey{}, fmt.Errorf("public point is not on %s", algorithm.crv())
 	}
-	out := ecKey{kid: k.KeyID, pub: pub}
+	out := ecKey{ecAlgorithm: algorithm, kid: k.KeyID, pub: pub}
 	if k.D != "" {
 		d, err := decodeCoordinate(k.D)
 		if err != nil {
 			return ecKey{}, fmt.Errorf("member \"d\": %w", err)
 		}
-		if d.Sign() <= 0 || d.Cmp(elliptic.P256().Params().N) >= 0 {
+		if d.Sign() <= 0 || d.Cmp(algorithm.curve.Params().N) >= 0 {
 			return ecKey{}, errors.New("member \"d\": private scalar out of range")
 		}
 		out.priv = &ecdsa.PrivateKey{PublicKey: *pub, D: d}
@@ -322,14 +356,15 @@ func (s *TokenService) WithClock(clk ports.Clock) *TokenService {
 // TTL reports the access-token lifetime, i.e. the `expires_in` of a session.
 func (s *TokenService) TTL() time.Duration { return s.ttl }
 
-// Algorithm reports the algorithm this service signs with: ES256 when a key set
-// is configured, HS256 otherwise, and "" when it cannot sign at all.
+// Algorithm reports the algorithm this service signs with: the signing key's
+// (ES256 or ES384) when a key set is configured, HS256 otherwise, and "" when it
+// cannot sign at all.
 func (s *TokenService) Algorithm() string {
 	switch {
 	case s == nil:
 		return ""
 	case s.sign != nil:
-		return AlgES256
+		return s.sign.alg()
 	case len(s.secret) > 0:
 		return AlgHS256
 	}
@@ -360,10 +395,10 @@ func (s *TokenService) PublicJWKS() []PublicJWK {
 		out = append(out, PublicJWK{
 			KeyID:     k.kid,
 			KeyType:   "EC",
-			Curve:     "P-256",
-			X:         encodeCoordinate(k.pub.X),
-			Y:         encodeCoordinate(k.pub.Y),
-			Algorithm: AlgES256,
+			Curve:     k.crv(),
+			X:         k.encodeCoordinate(k.pub.X),
+			Y:         k.encodeCoordinate(k.pub.Y),
+			Algorithm: k.alg(),
 			Use:       "sig",
 			// Published keys are verification keys, whatever the private key's
 			// key_ops said locally.
@@ -373,10 +408,11 @@ func (s *TokenService) PublicJWKS() []PublicJWK {
 	return out
 }
 
-// encodeCoordinate renders an EC coordinate as the fixed-width 32 byte
-// base64url string RFC 7518 §6.2.1.2 requires (left-padded, no padding chars).
-func encodeCoordinate(v *big.Int) string {
-	b := make([]byte, 32)
+// encodeCoordinate renders an EC coordinate as the base64url string RFC 7518
+// §6.2.1.2 requires: left-padded to the curve's field size (32 bytes for P-256,
+// 48 for P-384), without padding characters.
+func (e *ecAlgorithm) encodeCoordinate(v *big.Int) string {
+	b := make([]byte, (e.curve.Params().BitSize+7)/8)
 	v.FillBytes(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
@@ -384,9 +420,11 @@ func encodeCoordinate(v *big.Int) string {
 // validMethods is the exact allow-list handed to the parser: only the
 // algorithms this configuration can verify.
 func (s *TokenService) validMethods() []string {
-	methods := make([]string, 0, 2)
-	if len(s.verify) > 0 {
-		methods = append(methods, AlgES256)
+	methods := make([]string, 0, len(ecAlgorithms)+1)
+	for _, k := range s.verify {
+		if !slices.Contains(methods, k.alg()) {
+			methods = append(methods, k.alg())
+		}
 	}
 	if len(s.secret) > 0 {
 		methods = append(methods, AlgHS256)
@@ -446,19 +484,24 @@ func (s *TokenService) Sign(_ context.Context, c ports.Claims) (string, error) {
 	}
 
 	if s.sign != nil {
-		tok := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
-		tok.Header["kid"] = s.sign.kid
-		return tok.SignedString(s.sign.priv)
+		return s.sign.signJWT(claims)
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.secret)
 }
 
+// signJWT signs any claims with this key and names it in the header.
+func (k *ecKey) signJWT(claims jwt.Claims) (string, error) {
+	tok := jwt.NewWithClaims(k.method, claims)
+	tok.Header["kid"] = k.kid
+	return tok.SignedString(k.priv)
+}
+
 // Verify parses and validates an access token. Only the algorithms this
 // configuration can actually verify are accepted (`alg: none` and
-// asymmetric/symmetric key confusion are rejected): ES256 against the configured
-// key set, HS256 against the legacy secret. An ES256 token naming a `kid` is
-// checked against that key alone; without a `kid` every configured key is tried,
-// which is what keeps a rotation working for tokens minted before the new key
+// asymmetric/symmetric key confusion are rejected): ES256 and ES384 against the
+// configured keys of that curve, HS256 against the legacy secret. An EC token
+// naming a `kid` is checked against that key alone; without a `kid` every key of
+// its algorithm is tried, which is what keeps a rotation working for tokens minted before the new key
 // existed. When an issuer is configured the token must carry exactly that
 // `iss`. Every non-canonical claim is returned in Claims.Extra.
 func (s *TokenService) Verify(_ context.Context, token string) (*ports.Claims, error) {
@@ -543,12 +586,14 @@ func (s *TokenService) candidateKeys(token string) []any {
 		if len(s.secret) > 0 {
 			keys = append(keys, s.secret)
 		}
-	case AlgES256:
-		keys = append(keys, s.ecCandidates(kid)...)
+	case AlgES256, AlgES384:
+		keys = append(keys, s.ecCandidates(alg, kid)...)
 	default:
 		// Unknown or unreadable header: offer everything and let
 		// WithValidMethods reject what it must.
-		keys = append(keys, s.ecCandidates(kid)...)
+		for _, k := range s.verify {
+			keys = append(keys, k.pub)
+		}
 		if len(s.secret) > 0 {
 			keys = append(keys, s.secret)
 		}
@@ -556,10 +601,16 @@ func (s *TokenService) candidateKeys(token string) []any {
 	return keys
 }
 
-func (s *TokenService) ecCandidates(kid string) []any {
+// ecCandidates returns the keys that may have signed a token with this header. A
+// key never verifies an algorithm other than its curve's: golang-jwt checks the
+// signature's length but not the key's curve.
+func (s *TokenService) ecCandidates(alg, kid string) []any {
 	if kid != "" {
 		for _, k := range s.verify {
 			if k.kid == kid {
+				if k.alg() != alg {
+					return nil
+				}
 				return []any{k.pub}
 			}
 		}
@@ -568,7 +619,9 @@ func (s *TokenService) ecCandidates(kid string) []any {
 	}
 	out := make([]any, 0, len(s.verify))
 	for _, k := range s.verify {
-		out = append(out, k.pub)
+		if k.alg() == alg {
+			out = append(out, k.pub)
+		}
 	}
 	return out
 }

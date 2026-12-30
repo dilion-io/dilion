@@ -211,7 +211,7 @@ paths:
       operationId: authJwks
       summary: JSON Web Key Set
       description: |
-        The **public** half of every ES256 key in `JWT_KEYS`. A symmetric-only deployment (HS256
+        The **public** half of every ES256 / ES384 key in `JWT_KEYS`. A symmetric-only deployment (HS256
         with `JWT_SECRET` — the zero-config developer path) legitimately publishes an **empty** key
         set: the shared secret must never leave the server, and that is the same answer upstream
         gives. Private key material is structurally impossible to leak here.
@@ -245,8 +245,9 @@ paths:
         registration can actually be used.
 
         Two deliberate deviations from upstream: `id_token_signing_alg_values_supported` reports
-        what this deployment can actually verify (`["ES256"]` with a key set, `["HS256"]` on the
-        symmetric-only path, both during a rotation) instead of a hard-coded list; and the issuer
+        what this deployment can actually verify (`["ES256"]` or `["ES384"]` with a key set,
+        `["HS256"]` on the symmetric-only path, several during a rotation) instead of a hard-coded
+        list; and the issuer
         falls back to `SITE_URL + /auth/v1` when `JWT_ISSUER` is unset. Note that access tokens
         only carry an `iss` claim when `JWT_ISSUER` is configured.
 
@@ -624,7 +625,9 @@ paths:
       summary: Sign out
       description: |
         Always answers `204` with an empty body. The request body is ignored.
-        Requires a **user access token**. Not rate limited.
+        Requires a **user access token**. An OAuth application's token is refused with
+        `403 oauth_client_token_not_allowed`: signing out reaches every session of the user. Not
+        rate limited.
       parameters:
         - name: scope
           in: query
@@ -1039,7 +1042,7 @@ paths:
       operationId: authReauthenticate
       summary: Send a reauthentication nonce
       description: |
-        Sends a 6-digit nonce to the signed-in user, to be passed back as `nonce` on
+        Sends a one-time nonce (6 digits by default) to the signed-in user, to be passed back as `nonce` on
         `PUT /user` when `SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION` is on.
 
         The **email** is preferred when the account has both; a phone-only account gets an SMS and
@@ -2315,6 +2318,93 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /auth/v1/sso/{sso_provider_id}/saml/metadata:
+    get:
+      tags: [SSO/SAML]
+      operationId: authSamlProviderMetadata
+      summary: SAML metadata of a dedicated-scope provider
+      description: |
+        `GET /sso/saml/metadata` for a provider created with `dedicated_scope: true`: the EntityID
+        and the ACS URL carry the provider's id, the signing certificate is the shared one.
+
+        Feature-flagged: `404 saml_provider_disabled`. No authentication, not rate limited.
+      security: []
+      parameters:
+        - name: sso_provider_id
+          in: path
+          required: true
+          description: The provider's id. It must have been created with `dedicated_scope`.
+          schema:
+            type: string
+            format: uuid
+        - name: download
+          in: query
+          description: '`true` serves the document as a file attachment.'
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: The SP metadata document.
+          content:
+            application/xml:
+              schema:
+                type: string
+        '404':
+          description: |
+            `sso_provider_not_found` — no such provider, or it uses the shared endpoints;
+            `saml_provider_disabled`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/v1/sso/{sso_provider_id}/saml/acs:
+    post:
+      tags: [SSO/SAML]
+      operationId: authSamlProviderAcs
+      summary: Assertion consumer service of a dedicated-scope provider (redirects)
+      description: |
+        `POST /sso/saml/acs` for a provider created with `dedicated_scope: true`. Each provider is
+        accepted at its own endpoint only: an assertion of another provider here, or of this one at
+        the shared endpoint, is refused with `saml_idp_not_found`, and an unsolicited response whose
+        `Destination` names a different endpoint with `validation_failed`.
+
+        Feature-flagged: `404 saml_provider_disabled`. No authentication. Bucket: `RATE_LIMIT_SSO`.
+      security: []
+      parameters:
+        - name: sso_provider_id
+          in: path
+          required: true
+          description: The provider's id. It must have been created with `dedicated_scope`.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SamlAcsForm'
+      responses:
+        '302':
+          description: Redirect to the flow's `redirect_to` with the session or the auth code.
+          headers:
+            Location:
+              schema:
+                type: string
+        '303':
+          description: Redirect to `SITE_URL` with the failure, as for `POST /sso/saml/acs`.
+          headers:
+            Location:
+              schema:
+                type: string
+        '404':
+          $ref: '#/components/responses/SamlDisabled'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /auth/v1/admin/sso/providers:
     get:
       tags: [Admin, SSO/SAML]
@@ -2368,6 +2458,9 @@ paths:
         `attribute_mapping.keys` maps assertion attributes onto user fields (`email` is required
         at assertion time). `name_id_format` must be unspecified or one of the four supported
         formats.
+
+        `dedicated_scope: true` gives the provider its own EntityID, metadata and ACS URLs under
+        `/sso/{id}/saml/…` instead of the shared ones. It can only be chosen here.
 
         Answers **201**. Requires a `service_role` JWT **or** a user access token holding
         `users.admin`.
@@ -2445,7 +2538,8 @@ paths:
         `EntityID` it names must match the provider's (`422 saml_entity_id_mismatch`). Supplying
         `domains` replaces the claimed set; a domain owned by another provider is
         `400 sso_domain_already_exists`. `disabled` toggles the provider without deleting it —
-        a disabled provider answers `404 sso_provider_disabled` at `POST /sso`.
+        a disabled provider answers `404 sso_provider_disabled` at `POST /sso`. `dedicated_scope`
+        cannot change: a body that includes it is `400 validation_failed`.
 
         Requires a `service_role` JWT **or** a user access token holding `users.admin`.
       requestBody:
@@ -3997,7 +4091,7 @@ components:
         keys:
           type: array
           description: |
-            The public ES256 keys. **Empty** on the symmetric-only (HS256 `JWT_SECRET`) path — the
+            The public ES256 / ES384 keys. **Empty** on the symmetric-only (HS256 `JWT_SECRET`) path — the
             shared secret cannot be published.
           items:
             type: object
@@ -4054,8 +4148,8 @@ components:
         id_token_signing_alg_values_supported:
           type: array
           description: |
-            What this deployment can actually verify — `["ES256"]` with a key set, `["HS256"]` on
-            the symmetric-only path, both during a rotation.
+            What this deployment can actually verify — `["ES256"]` or `["ES384"]` with a key set,
+            `["HS256"]` on the symmetric-only path, several during a rotation.
           items:
             type: string
         token_endpoint_auth_methods_supported:
@@ -4237,7 +4331,7 @@ components:
         access_token:
           type: string
           description: |
-            Signed JWT (ES256, or HS256 on the legacy path) carrying `sub`, `role`, `email`, `aud`,
+            Signed JWT (ES256 or ES384, or HS256 on the legacy path) carrying `sub`, `role`, `email`, `aud`,
             `exp` and the custom claims `session_id`, `aal`, `amr`, `app_metadata`,
             `user_metadata`, `phone`, `is_anonymous`. `iss` is present only when `JWT_ISSUER` is
             configured.
@@ -5049,6 +5143,11 @@ components:
           $ref: '#/components/schemas/SAMLAttributeMapping'
         name_id_format:
           type: string
+        dedicated_scope:
+          type: boolean
+          description: |
+            `true` when the provider's EntityID and ACS URL carry its own id. Immutable; omitted
+            when it was never set.
       required: [entity_id]
 
     SSOProvider:
@@ -5117,6 +5216,12 @@ components:
           type: string
         disabled:
           type: boolean
+        dedicated_scope:
+          type: boolean
+          description: |
+            Create only. Scopes the provider's SAML EntityID and ACS URL to its own id; the signing
+            key stays the shared one. Refused on update, because it would change the EntityID the
+            identity provider was configured with.
 
     AuthorizeParams:
       type: object

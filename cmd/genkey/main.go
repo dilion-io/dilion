@@ -1,9 +1,11 @@
-// Command genkey mints an ES256 (P-256) signing key for the /auth/v1 surface.
+// Command genkey mints an ES256 (P-256) or ES384 (P-384) signing key for the
+// /auth/v1 surface.
 //
 // Usage:
 //
 //	go run ./cmd/genkey                # print a fresh signing key set
 //	go run ./cmd/genkey -kid my-key-1  # pin the key id
+//	go run ./cmd/genkey -alg ES384     # P-384 instead of P-256
 //	go run ./cmd/genkey -verify-only   # mint a key_ops ["verify"] key (rotation step 1)
 //
 // The first block is the PRIVATE key set: paste it into
@@ -13,6 +15,9 @@
 // The second block is the PUBLIC JWKS the server will publish at
 // /auth/v1/.well-known/jwks.json — printed for eyeballing only; the server
 // derives it from the private set.
+//
+// ES256 is the right choice unless a policy asks for P-384: supabase-js before
+// 2.121.0 cannot verify ES384 in auth.getClaims().
 //
 // To rotate, append the new key with key_ops ["verify"], deploy, then flip
 // key_ops to ["sign"] on the new key and ["verify"] on the old one and deploy
@@ -35,7 +40,13 @@ import (
 func main() {
 	kid := flag.String("kid", "", "key id (default: 16 random hex characters)")
 	verifyOnly := flag.Bool("verify-only", false, `mint the key with key_ops ["verify"] instead of ["sign"]`)
+	alg := flag.String("alg", "ES256", "signing algorithm: ES256 or ES384")
 	flag.Parse()
+
+	curve, ok := map[string]elliptic.Curve{"ES256": elliptic.P256(), "ES384": elliptic.P384()}[*alg]
+	if !ok {
+		fail(fmt.Errorf("unsupported -alg %q: want ES256 or ES384", *alg))
+	}
 
 	if *kid == "" {
 		var b [8]byte
@@ -45,9 +56,15 @@ func main() {
 		*kid = hex.EncodeToString(b[:])
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		fail(err)
+	}
+
+	// The fixed width RFC 7518 §6.2.1 requires: the size of the curve's field.
+	size := (curve.Params().BitSize + 7) / 8
+	b64 := func(v *big.Int) string {
+		return base64.RawURLEncoding.EncodeToString(v.FillBytes(make([]byte, size)))
 	}
 
 	ops := []string{"sign"}
@@ -58,8 +75,8 @@ func main() {
 	private := map[string]any{
 		"kty":     "EC",
 		"kid":     *kid,
-		"crv":     "P-256",
-		"alg":     "ES256",
+		"crv":     curve.Params().Name,
+		"alg":     *alg,
 		"use":     "sig",
 		"key_ops": ops,
 		"x":       b64(key.X),
@@ -69,8 +86,8 @@ func main() {
 	public := map[string]any{
 		"kty":     "EC",
 		"kid":     *kid,
-		"crv":     "P-256",
-		"alg":     "ES256",
+		"crv":     curve.Params().Name,
+		"alg":     *alg,
 		"use":     "sig",
 		"key_ops": []string{"verify"},
 		"x":       b64(key.X),
@@ -82,14 +99,6 @@ func main() {
 	fmt.Println()
 	fmt.Println("# published at /auth/v1/.well-known/jwks.json:")
 	fmt.Println(indent(map[string]any{"keys": []any{public}}))
-}
-
-// b64 renders an EC scalar as the fixed-width 32 byte base64url string
-// RFC 7518 §6.2.1 requires.
-func b64(v *big.Int) string {
-	b := make([]byte, 32)
-	v.FillBytes(b)
-	return base64.RawURLEncoding.EncodeToString(b)
 }
 
 func compact(v any) string {

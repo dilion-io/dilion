@@ -136,7 +136,7 @@ func (a *api) challengePhoneFactor(w http.ResponseWriter, r *http.Request, facto
 		return err
 	}
 
-	otp, oerr := generateOTP(a.cfg.MFA.PhoneOTPLength)
+	otp, oerr := a.newOTP(a.cfg.MFA.PhoneOTPLength)
 	if oerr != nil {
 		return internalServerError("Error generating one-time token").withInternal(oerr)
 	}

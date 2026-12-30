@@ -3,6 +3,9 @@ package auth
 // GET /sso/saml/metadata — this deployment's SP metadata document.
 // POST /sso/saml/acs    — the Assertion Consumer Service.
 //
+// Both also exist under /sso/{sso_provider_id}/saml for a provider created with
+// dedicated_scope.
+//
 // Reproduces github.com/supabase/auth/internal/api/samlacs.go (SamlAcs,
 // handleSamlAcs, IsSAMLMetadataStale), samlassertion.go (SAMLAssertion and its
 // attribute mapping) and the SAMLMetadata half of saml.go.
@@ -26,6 +29,7 @@ import (
 
 	"github.com/crewjam/saml"
 	"github.com/crewjam/saml/samlsp"
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -41,9 +45,13 @@ import (
 // signing certificate must not drift between gotrue and Dilion for the same
 // SITE_URL/key pair.
 func (a *api) samlMetadata(w http.ResponseWriter, r *http.Request) error {
+	scope, err := a.samlMetadataScope(r)
+	if err != nil {
+		return err
+	}
 	// idpInitiated=true here only because the SP is built without IdP metadata;
 	// it has no effect on the document.
-	sp, err := a.newSAMLServiceProvider(r.Context(), nil, true)
+	sp, err := a.newSAMLServiceProvider(r.Context(), nil, true, scope)
 	if err != nil {
 		return err
 	}
@@ -95,6 +103,36 @@ func (a *api) samlMetadata(w http.ResponseWriter, r *http.Request) error {
 	}
 	_, err = w.Write(metadataXML)
 	return err
+}
+
+// samlMetadataScope is upstream's loadSAMLDedicatedScopeID: the scope the
+// {sso_provider_id} route parameter names. Only a provider created with
+// dedicated_scope has endpoints of its own; publishing a document for any other
+// id would hand an administrator URLs that refuse every login.
+func (a *api) samlMetadataScope(r *http.Request) (string, error) {
+	param := chi.URLParam(r, "sso_provider_id")
+	if param == "" {
+		return sharedSAMLScope, nil
+	}
+	id, err := uuid.Parse(param)
+	if err != nil {
+		return "", notFoundError(ErrorCodeSSOProviderNotFound, "No such SSO provider")
+	}
+	pool, err := a.db(r.Context())
+	if err != nil {
+		return "", err
+	}
+	provider, err := findSSOProviderByID(r.Context(), pool, id.String())
+	if err != nil {
+		if isNoRows(err) {
+			return "", notFoundError(ErrorCodeSSOProviderNotFound, "No such SSO provider")
+		}
+		return "", internalServerError("Unable to find SSO provider by ID").withInternal(err)
+	}
+	if !provider.HasDedicatedScope() {
+		return "", notFoundError(ErrorCodeSSOProviderNotFound, "SSO provider does not use a dedicated scope")
+	}
+	return provider.ID, nil
 }
 
 // ---- IdP metadata ----------------------------------------------------------
@@ -178,6 +216,10 @@ func (a *api) samlACS(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// noSAMLConnectionHere answers an assertion posted to an endpoint its provider
+// does not use (dedicated_scope).
+const noSAMLConnectionHere = "SSO Provider does not have a SAML connection at this ACS URL"
+
 // handleSAMLACS is upstream's handleSamlAcs.
 func (a *api) handleSAMLACS(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
@@ -198,6 +240,8 @@ func (a *api) handleSAMLACS(w http.ResponseWriter, r *http.Request) error {
 		redirectTo  string
 		requestIDs  []string
 		flowState   *oauthFlowState
+		// destination is what an IdP-initiated Response says it was addressed to.
+		destination string
 	)
 
 	switch {
@@ -275,6 +319,7 @@ func (a *api) handleSAMLACS(w http.ResponseWriter, r *http.Request) error {
 		}
 		initiatedBy = "idp"
 		entityID = peek.Issuer.Value
+		destination = peek.Destination
 		redirectTo = relayStateValue
 
 	default:
@@ -292,6 +337,18 @@ func (a *api) handleSAMLACS(w http.ResponseWriter, r *http.Request) error {
 	if !ssoProvider.IsEnabled() {
 		return notFoundError(ErrorCodeSSOProviderDisabled,
 			"SSO Provider assigned for this domain is currently disabled")
+	}
+
+	// The scope is taken from the URL alone, so that the ACS URL the assertion is
+	// validated against is exactly the one it was posted to. Whether ssoProvider
+	// may use it is checked further down, after the signature.
+	scope := sharedSAMLScope
+	if param := chi.URLParam(r, "sso_provider_id"); param != "" {
+		id, uerr := uuid.Parse(param)
+		if uerr != nil {
+			return notFoundError(ErrorCodeSAMLIdPNotFound, "%s", noSAMLConnectionHere)
+		}
+		scope = id.String()
 	}
 
 	idpMetadata, err := parseSAMLMetadata([]byte(ssoProvider.SAMLProvider.MetadataXML))
@@ -332,9 +389,19 @@ func (a *api) handleSAMLACS(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
-	sp, err := a.newSAMLServiceProvider(ctx, idpMetadata, initiatedBy == "idp")
+	sp, err := a.newSAMLServiceProvider(ctx, idpMetadata, initiatedBy == "idp", scope)
 	if err != nil {
 		return err
+	}
+
+	// ACS confusion: a Response that names its destination must name THIS
+	// endpoint, so one issued for (or stolen from) another scope is refused here.
+	// Destination is optional in SAML and many IdPs omit it on an IdP-initiated
+	// login, so an empty one passes; ParseResponse still checks the assertion's
+	// own Recipient.
+	if initiatedBy == "idp" && destination != "" && destination != sp.AcsURL.String() {
+		return badRequestError(ErrorCodeValidationFailed,
+			"SAML Response Destination does not match this SSO Provider's ACS URL")
 	}
 
 	// ParseResponse is what verifies the XML signature against the IdP's
@@ -348,6 +415,12 @@ func (a *api) handleSAMLACS(w http.ResponseWriter, r *http.Request) error {
 				"SAML Assertion is not valid %s", ire.Response).withInternal(ire.PrivateErr)
 		}
 		return badRequestError(ErrorCodeValidationFailed, "SAML Assertion is not valid").withInternal(err)
+	}
+	// Only now is it established which provider is speaking, so only now can the
+	// question "may it use this endpoint" be asked: a dedicated provider answers at
+	// its own URL and nowhere else, a shared one never at a dedicated URL.
+	if scope != ssoProvider.samlScope() {
+		return notFoundError(ErrorCodeSAMLIdPNotFound, "%s", noSAMLConnectionHere)
 	}
 	assertion := &samlAssertion{Assertion: spAssertion}
 

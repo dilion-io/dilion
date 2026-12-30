@@ -253,10 +253,10 @@ live instance); the app keeps its own header rather than swagger-ui's `Standalon
 | Spec | File | Surface | How it is maintained |
 | --- | --- | --- | --- |
 | **Platform API** (default) | `web/openapi.yaml` | `/privacy/v1`, `/iam/v1` — 38 operations | **Generated** by the server build (`cmd/openapi`) — never edit it here; re-run `npm run gen:api` after it changes |
-| **Auth API (Supabase compatible)** | `web/openapi-auth.yaml` | `/auth/v1` — 69 operations | **Hand-curated in this repo.** Nothing generates it: it is written from the `internal/auth` handlers, so **update it by hand whenever `internal/auth` changes** |
+| **Auth API (Supabase compatible)** | `web/openapi-auth.yaml` | `/auth/v1` — 75 operations | **Hand-curated in this repo.** Nothing generates it: it is written from the `internal/auth` handlers, so **update it by hand whenever `internal/auth` changes** |
 
 `openapi-auth.yaml` is deliberately *not* upstream's gotrue spec — it documents **only what
-`internal/auth` actually serves**, which is now the full 69-operation surface (see *Auth surface
+`internal/auth` actually serves**, which is now the full 75-operation surface (see *Auth surface
 coverage* below). Accuracy beats completeness: every field in it was read off a Go struct tag, and
 the deviations from upstream are spelled out per operation.
 
@@ -466,7 +466,7 @@ wrapper yet.
 
 `/auth/v1` is outside `openapi.yaml` (it follows the upstream Supabase contract, not
 `docs/api-conventions.md`); it is documented by the hand-curated **`openapi-auth.yaml`**, which
-now covers **all 69 operations** `internal/auth` serves. The sample app itself only drives the 16
+now covers **all 75 operations** `internal/auth` serves. The sample app itself only drives the 16
 of them supabase-js wraps — the rest are documented and exercisable from `#/docs`.
 
 ### The groups
@@ -480,13 +480,13 @@ of them supabase-js wraps — the rest are documented and exercisable from `#/do
 | **External OAuth** | 6 | `/authorize`, `GET`+`POST /callback`, `/user/identities/authorize`, `DELETE /user/identities/{id}`, `/token?grant_type=id_token` | none / user token |
 | **MFA** | 7 | `/factors`, `/factors/{id}` (+`/challenge`, `/verify`), `/admin/users/{id}/factors[/{id}]` | user token / admin |
 | **Passkeys** | 9 | `/passkeys/{authentication,registration}/{options,verify}`, `GET /passkeys`, `PATCH`/`DELETE /passkeys/{id}`, `/admin/users/{id}/passkeys[/{id}]` | none (login) / user token / admin |
-| **SSO/SAML** | 8 | `/sso`, `/sso/saml/metadata`, `/sso/saml/acs`, `/admin/sso/providers[/{idp_id}]` | none / admin |
+| **SSO/SAML** | 10 | `/sso`, `/sso/saml/{metadata,acs}`, `/sso/{sso_provider_id}/saml/{metadata,acs}`, `/admin/sso/providers[/{idp_id}]` | none / admin |
 | **OAuth2 Server** | 16 | `/oauth/clients/register`, `/oauth/token`, `GET`+`POST /oauth/authorize`, `/oauth/userinfo`, `/oauth/authorizations/{id}[/consent]`, `GET`+`DELETE /user/oauth/grants`, `/admin/oauth/clients[/{id}[/regenerate_secret]]` | client creds / user token / admin |
 | **Admin** | 24 | the five `/admin/users` operations, `/admin/audit`, and the admin halves of MFA, passkeys, SSO and the OAuth server | `service_role` or `users.admin` |
 | **Well-known** | 3 | `/.well-known/jwks.json`, `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server` | none |
 
 Operations carry more than one tag where that is the truth (`POST /signup` is Core + Phone + PKCE,
-for instance), so the counts add up to more than 69.
+for instance), so the counts add up to more than 75.
 
 ### Feature flags
 
@@ -507,8 +507,11 @@ first, falling back to upstream's `GOTRUE_<NAME>` spelling.
 | `DILION_AUTH_SECURITY_CAPTCHA_ENABLED` | adds `gotrue_meta_security.captcha_token` to the unauthenticated surfaces | `422 captcha_failed` |
 
 Supporting knobs the spec references: `WEBAUTHN_RP_ID` / `WEBAUTHN_RP_ORIGINS` (passkeys),
-`SAML_PRIVATE_KEY` (SSO), `MAILER_AUTOCONFIRM` / `SMS_AUTOCONFIRM` (whether `/signup` returns a
-session or a bare user), `MAILER_MAX_FREQUENCY` / `SMS_MAX_FREQUENCY` (per-user send throttles),
+`SAML_PRIVATE_KEY` (SSO), `SAML_CERTIFICATE_HOST` (the host named in the SAML signing certificate;
+setting it changes the certificate), `MAILER_AUTOCONFIRM` / `SMS_AUTOCONFIRM` (whether `/signup` returns a
+session or a bare user), `MAILER_OTP_LENGTH` / `SMS_OTP_LENGTH` / `MFA_PHONE_OTP_LENGTH` (6–64
+characters, default 6) and `OTP_CHARACTER_SET` (what codes are drawn from, default the ten digits,
+at least ten distinct characters), `MAILER_MAX_FREQUENCY` / `SMS_MAX_FREQUENCY` (per-user send throttles),
 `SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION` (the `nonce` on `PUT /user`) and the
 `RATE_LIMIT_*` family.
 

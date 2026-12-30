@@ -39,8 +39,8 @@ secrets:
   # base64 of 32 random bytes:  head -c32 /dev/urandom | base64
   # Encrypts stored PII. Losing it makes that PII unreadable, so back it up.
   masterKey: ""
-  # HS256 signing secret for /auth/v1 tokens. Give this, or jwtKeys (ES256
-  # JWK set, recommended), or both.
+  # HS256 signing secret for /auth/v1 tokens. Give this, or jwtKeys (ES256 or
+  # ES384 JWK set, recommended), or both.
   jwtSecret: ""
   jwtKeys: ""
   # OPAQUE key (unpadded base64url of 32 bytes). Setting it enables OPAQUE.

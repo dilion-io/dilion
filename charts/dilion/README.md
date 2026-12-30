@@ -23,7 +23,9 @@ helm install dilion ./charts/dilion \
 
 `DILION_MASTER_KEY`는 저장된 개인정보의 KEK입니다. 잃어버리면 그 데이터를 복호화할
 수 없으므로 Secret과 별도로 백업하세요. ES256 서명을 쓰려면 `DILION_JWT_SECRET` 대신
-(또는 함께) `DILION_AUTH_JWT_KEYS`에 JWK set을 넣습니다.
+(또는 함께) `DILION_AUTH_JWT_KEYS`에 JWK set을 넣습니다. ES384(P-384) 키도 쓸 수 있으며
+`go run ./cmd/genkey -alg ES384`로 만듭니다. 이때 브라우저에서 `getClaims()`를 쓰는 앱은
+`supabase-js` 2.121.0 이상이어야 합니다. 그 아래 버전은 ES384 토큰을 검증하지 못합니다.
 
 기존 Secret의 **모든 키가 환경 변수로** 주입되므로 키 이름은 환경 변수 이름 그대로여야
 합니다. Secret을 차트가 만들게 하려면 `secrets.dsn`, `secrets.masterKey`,

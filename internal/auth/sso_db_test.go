@@ -46,6 +46,17 @@ type ssoEnv struct {
 	clock *stepClock
 	cfg   *Config
 	idp   *samlTestIdP
+	// scope is the id of the dedicated_scope provider whose endpoints the flow
+	// helpers use; empty for the shared ones.
+	scope string
+}
+
+// samlPath is the path of a SAML endpoint ("metadata", "acs") in e.scope.
+func (e *ssoEnv) samlPath(endpoint string) string {
+	if e.scope == "" {
+		return "/sso/saml/" + endpoint
+	}
+	return "/sso/" + e.scope + "/saml/" + endpoint
 }
 
 // ssoTestConfig is the configuration the SAML surface is exercised under.
@@ -139,6 +150,7 @@ func applySSOSchema(t *testing.T, pool *pgxpool.Pool) {
 		"0111_auth_flow_state.sql",
 		"0112_auth_mfa.sql",
 		"0113_auth_sso_saml.sql",
+		"0122_auth_saml_dedicated_scope.sql",
 	} {
 		path := filepath.Join("..", "..", "migrations", name)
 		sql, err := os.ReadFile(path)
@@ -179,9 +191,9 @@ func (e *ssoEnv) form(t *testing.T, path string, values url.Values) *httptest.Re
 // spMetadata reads this deployment's SP metadata through the real endpoint.
 func (e *ssoEnv) spMetadata(t *testing.T) *saml.EntityDescriptor {
 	t.Helper()
-	rec := e.do(t, http.MethodGet, "/sso/saml/metadata", nil, "")
+	rec := e.do(t, http.MethodGet, e.samlPath("metadata"), nil, "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /sso/saml/metadata = %d; body = %s", rec.Code, rec.Body.String())
+		t.Fatalf("GET %s = %d; body = %s", e.samlPath("metadata"), rec.Code, rec.Body.String())
 	}
 	md, err := samlsp.ParseMetadata(rec.Body.Bytes())
 	if err != nil {
@@ -335,7 +347,7 @@ func (e *ssoEnv) signIn(t *testing.T, body map[string]any, session *saml.Session
 	rec := e.do(t, http.MethodPost, "/sso", body, "")
 	out := decodeInto[SingleSignOnResponse](t, rec, http.StatusOK)
 	form := e.idp.respond(t, e, out.URL, session)
-	return e.form(t, "/sso/saml/acs", form)
+	return e.form(t, e.samlPath("acs"), form)
 }
 
 // ---- SP metadata -----------------------------------------------------------

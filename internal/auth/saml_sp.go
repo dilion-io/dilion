@@ -21,7 +21,8 @@ package auth
 // SAML uses the certificate purely as a vessel for the public key, so it is
 // generated deterministically from fixed template values (serial 0, epoch
 // notBefore, +200y notAfter, CN "SAML 2.0 Certificate for <host>", DNS name
-// "_samlsp.<host>"). Those values are byte-for-byte upstream's: an operator who
+// "_samlsp.<host>"). <host> is SITE_URL's, or SAML_CERTIFICATE_HOST when that is
+// set. Those values are byte-for-byte upstream's: an operator who
 // has already established a connection between an IdP and gotrue keeps the same
 // certificate, and therefore the same fingerprint, after moving to Dilion.
 // DO NOT change them.
@@ -38,6 +39,10 @@ package auth
 //	SITE_URL=https://api.example.com
 //	  EntityID / metadata: https://api.example.com/auth/v1/sso/saml/metadata
 //	  ACS:                 https://api.example.com/auth/v1/sso/saml/acs
+//
+// A provider created with dedicated_scope gets the same URLs under its own id —
+// …/auth/v1/sso/<provider id>/saml/{metadata,acs} — and therefore its own
+// EntityID, so two connections to one IdP tenant do not collide there.
 //
 // A deployment whose /auth/v1 lives on a different host than SITE_URL must
 // front it with a reverse proxy at that path, exactly as it already must for the
@@ -77,9 +82,14 @@ func samlExternalURL(cfg *Config) string {
 	return strings.TrimRight(site, "/") + IssuerPathSuffix
 }
 
+// sharedSAMLScope is the scope of every provider without dedicated_scope: the
+// unscoped /sso/saml endpoints.
+const sharedSAMLScope = ""
+
 // samlSPBaseURL is samlExternalURL as a *url.URL with the "sso/" suffix, i.e.
-// upstream's `u.Path += "sso/"`.
-func samlSPBaseURL(cfg *Config) (*url.URL, error) {
+// upstream's `u.Path += "sso/"`, followed by the provider id of a dedicated
+// scope.
+func samlSPBaseURL(cfg *Config, scope string) (*url.URL, error) {
 	u, err := url.ParseRequestURI(samlExternalURL(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("auth: SAML external URL is not usable, check SITE_URL: %w", err)
@@ -88,6 +98,9 @@ func samlSPBaseURL(cfg *Config) (*url.URL, error) {
 		u.Path += "/"
 	}
 	u.Path += samlSPPathSuffix
+	if scope != sharedSAMLScope {
+		u.Path += scope + "/"
+	}
 	return u, nil
 }
 
@@ -118,13 +131,16 @@ var samlKeyCache sync.Map // samlKeyCacheKey -> *samlKeyMaterial
 // The validation messages are upstream's, verbatim: an operator reading a
 // Dilion boot failure finds the same strings gotrue would have printed.
 func (a *api) samlKeys(ctx context.Context) (*samlKeyMaterial, error) {
-	base, err := samlSPBaseURL(a.site(ctx))
-	if err != nil {
-		return nil, internalServerError("Error building the SAML Service Provider URL").withInternal(err)
+	host := a.cfg.SAML.CertificateHost
+	if host == "" {
+		base, err := samlSPBaseURL(a.site(ctx), sharedSAMLScope)
+		if err != nil {
+			return nil, internalServerError("Error building the SAML Service Provider URL").withInternal(err)
+		}
+		// Upstream splits the port off the URL's Host; a host without one is used
+		// verbatim (net.SplitHostPort errors and the value is kept).
+		host = base.Host
 	}
-	// Upstream splits the port off the URL's Host; a host without one is used
-	// verbatim (net.SplitHostPort errors and the value is kept).
-	host := base.Host
 
 	ck := samlKeyCacheKey{privateKey: a.cfg.SAML.PrivateKey, host: host}
 	if cached, ok := samlKeyCache.Load(ck); ok {
@@ -193,8 +209,12 @@ func deriveSAMLKeyMaterial(privateKey, host string) (*samlKeyMaterial, error) {
 // idpInitiated is false for an SP-initiated flow (the assertion must be an
 // InResponseTo of an AuthnRequest we minted) and true only when the RelayState
 // cannot identify a request — see saml_acs.go.
-func (a *api) newSAMLServiceProvider(ctx context.Context, idp *saml.EntityDescriptor, idpInitiated bool) (*saml.ServiceProvider, error) {
-	base, err := samlSPBaseURL(a.site(ctx))
+//
+// scope is sharedSAMLScope, or the id of the provider whose dedicated URLs to
+// use. It decides the ACS URL and, because the EntityID defaults to the metadata
+// URL, the EntityID; the key pair is the same.
+func (a *api) newSAMLServiceProvider(ctx context.Context, idp *saml.EntityDescriptor, idpInitiated bool, scope string) (*saml.ServiceProvider, error) {
+	base, err := samlSPBaseURL(a.site(ctx), scope)
 	if err != nil {
 		return nil, internalServerError("Error building the SAML Service Provider URL").withInternal(err)
 	}

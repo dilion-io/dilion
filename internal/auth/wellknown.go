@@ -76,10 +76,11 @@ var oidcClaimsSupported = []string{
 // Two deliberate deviations from upstream:
 //
 //   - id_token_signing_alg_values_supported reports what this deployment can
-//     actually verify — ["ES256"] with a key set, ["HS256"] on the symmetric-only
-//     developer path, both while a rotation is in flight — instead of upstream's
-//     hard-coded ["RS256","HS256","ES256"] (upstream carries a TODO to do the
-//     same).
+//     actually verify — ["ES256"] or ["ES384"] with a key set, ["HS256"] on the
+//     symmetric-only developer path, several while a rotation is in flight —
+//     instead of upstream's hard-coded
+//     ["RS256","HS256","ES256","ES384","ES512"] (upstream carries a TODO to do
+//     the same).
 //   - The issuer falls back to SiteURL + /auth/v1 when JWT_ISSUER is unset,
 //     because Dilion has no API_EXTERNAL_URL. Note that access tokens only carry
 //     an `iss` claim when JWT_ISSUER is configured (upstream's
@@ -126,7 +127,7 @@ func (a *api) wellKnownOpenID(w http.ResponseWriter, r *http.Request) error {
 }
 
 // signingAlgsSupported reports the algorithms a relying party may encounter:
-// ES256 whenever a public key set is published, HS256 whenever the legacy secret
+// those of the published key set, and HS256 whenever the legacy secret
 // is still accepted. Never empty — a discovery document without a signing
 // algorithm is not usable, so an unconfigured mount advertises ES256.
 func signingAlgsSupported(ts *TokenService) []string {

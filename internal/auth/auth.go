@@ -373,7 +373,7 @@ func (a *api) health(w http.ResponseWriter, _ *http.Request) error {
 	})
 }
 
-// jwks serves /.well-known/jwks.json: the PUBLIC half of every ES256 key in
+// jwks serves /.well-known/jwks.json: the PUBLIC half of every EC key in
 // Config.JWT.Keys (upstream api.WellKnownJwks).
 //
 // A symmetric-only deployment (HS256 with JWT_SECRET, the zero-config developer

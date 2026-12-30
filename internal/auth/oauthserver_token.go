@@ -220,7 +220,7 @@ func (a *api) oauthAuthorizationCodeGrant(w http.ResponseWriter, r *http.Request
 		return err
 	}
 
-	// OIDC: an `openid` scope earns an ID token, signed ES256 like the access
+	// OIDC: an `openid` scope earns an ID token, signed like the access
 	// token but audienced at the CLIENT, not at `authenticated`.
 	if hasScope(authorization.GetScopeList(), ScopeOpenID) {
 		idToken, err := a.signIDToken(ctx, idTokenParams{
@@ -531,16 +531,16 @@ type IDTokenClaims struct {
 	ClientID            string `json:"client_id,omitempty"`
 }
 
-// errIDTokenRequiresES256 is returned when `openid` was granted but the
+// errIDTokenRequiresECKey is returned when `openid` was granted but the
 // deployment can only sign HS256 (see signIDToken).
-var errIDTokenRequiresES256 = errors.New("auth: HS256 is not supported for ID token signing; configure an ES256 key set (JWT_KEYS)")
+var errIDTokenRequiresECKey = errors.New("auth: HS256 is not supported for ID token signing; configure an ES256 or ES384 key set (JWT_KEYS)")
 
 // idTokenTTL is the OIDC-conventional one hour, independent of JWT_EXP
 // (upstream hard-codes the same).
 const idTokenTTL = time.Hour
 
-// signIDToken mints the OIDC ID token, ES256 with the same key and `kid` as the
-// access token.
+// signIDToken mints the OIDC ID token, with the same key, algorithm and `kid` as
+// the access token.
 //
 // HS256 is REFUSED, as upstream refuses it: an ID token is verified by the
 // relying party, and handing a shared secret to every relying party would let
@@ -556,7 +556,7 @@ func (a *api) signIDToken(ctx context.Context, p idTokenParams) (string, error) 
 		return "", err
 	}
 	if ts.sign == nil {
-		return "", errIDTokenRequiresES256
+		return "", errIDTokenRequiresECKey
 	}
 
 	now := a.now()
@@ -613,9 +613,7 @@ func (a *api) signIDToken(ctx context.Context, p idTokenParams) (string, error) 
 		}
 	}
 
-	tok := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
-	tok.Header["kid"] = ts.sign.kid
-	return tok.SignedString(ts.sign.priv)
+	return ts.sign.signJWT(claims)
 }
 
 // metaString reads a string out of a user's metadata map.

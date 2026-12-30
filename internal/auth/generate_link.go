@@ -210,7 +210,7 @@ func (a *api) adminGenerateLink(w http.ResponseWriter, r *http.Request) error {
 func (a *api) generateActionToken(ctx context.Context, tx querier, r *http.Request,
 	params *GenerateLinkParams, user *User, referrer string, now time.Time) (*mailToken, error) {
 
-	otp, err := generateOTP(a.cfg.Mailer.OTPLength)
+	otp, err := a.newOTP(a.cfg.Mailer.OTPLength)
 	if err != nil {
 		return nil, internalServerError("Error generating one-time token").withInternal(err)
 	}

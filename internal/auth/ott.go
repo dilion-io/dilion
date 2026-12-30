@@ -8,7 +8,7 @@ package auth
 // This file reproduces github.com/supabase/auth/internal/models/one_time_token.go
 // and the token primitives of internal/crypto:
 //
-//   - the token a user sees is an OTP: `Mailer.OTPLength` decimal digits,
+//   - the token a user sees is an OTP: `Mailer.OTPLength` characters,
 //     zero-padded, drawn from crypto/rand (crypto.GenerateOtp);
 //   - what is STORED is never the OTP but a hash of it, and that hash is also
 //     what the emailed link carries as its `token` / `token_hash` parameter.
@@ -88,18 +88,37 @@ type oneTimeToken struct {
 
 // ---- token primitives ------------------------------------------------------
 
-// generateOTP returns a uniformly random decimal string of exactly `digits`
-// characters, zero padded on the left. It is upstream's crypto.GenerateOtp.
-func generateOTP(digits int) (string, error) {
-	if digits < 6 || digits > 10 {
-		digits = DefaultOTPLength
+// newOTP mints a one-time code of `length` characters from the configured
+// character set.
+func (a *api) newOTP(length int) (string, error) {
+	return generateOTP(length, a.cfg.OTPCharacterSet)
+}
+
+// generateOTP returns a uniformly random string of exactly `length` characters
+// drawn from characterSet. It is upstream's crypto.GenerateOtp.
+//
+// One number is drawn below size^length and written in base `size`, rather than
+// one random byte per character: that is uniform for any set size, where a byte
+// modulo the size is not.
+func generateOTP(length int, characterSet string) (string, error) {
+	if length < MinOTPLength || length > MaxOTPLength {
+		length = DefaultOTPLength
 	}
-	upper := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(digits)), nil)
-	n, err := rand.Int(rand.Reader, upper)
+	characters := []rune(characterSet)
+	if len(characters) == 0 {
+		characters = []rune(DefaultOTPCharacterSet)
+	}
+	size := big.NewInt(int64(len(characters)))
+	n, err := rand.Int(rand.Reader, new(big.Int).Exp(size, big.NewInt(int64(length)), nil))
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%0*s", digits, n.String()), nil
+	otp, digit := make([]rune, length), new(big.Int)
+	for i := length - 1; i >= 0; i-- {
+		n.DivMod(n, size, digit)
+		otp[i] = characters[digit.Int64()]
+	}
+	return string(otp), nil
 }
 
 // generateTokenHash is upstream's crypto.GenerateTokenHash: the lowercase hex
