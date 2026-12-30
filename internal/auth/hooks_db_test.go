@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -54,6 +57,19 @@ func jsonHookServer(t *testing.T, status int, body string, hits *int32) *httptes
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// recordingHookServer accepts every webhook and hands its payload to record.
+func recordingHookServer(t *testing.T, record func(body []byte)) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		record(body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -234,9 +250,86 @@ func TestSendEmailHookSuppressesMailer(t *testing.T) {
 	}
 }
 
+// An address change is one hook call describing both mails, in upstream's
+// crossed layout: each code must open the address upstream's receivers send it to.
+func TestSendEmailHookAddressChange(t *testing.T) {
+	const current, changed = "old@example.com", "new@example.com"
+	for name, secure := range map[string]bool{"both addresses confirm": true, "only the new address confirms": false} {
+		t.Run(name, func(t *testing.T) {
+			var calls []SendEmailInput
+			srv := recordingHookServer(t, func(body []byte) {
+				var in SendEmailInput
+				if err := json.Unmarshal(body, &in); err != nil {
+					t.Errorf("payload: %v", err)
+				}
+				calls = append(calls, in)
+			})
+			cfg := testConfig()
+			cfg.Mailer.Autoconfirm = false
+			cfg.Mailer.SecureEmailChangeEnabled = secure
+			cfg.Hooks.SendEmail = HookEndpointConfig{Enabled: true, URI: srv.URL, Secrets: []string{testHookSecret}}
+			env := newTestEnvWithConfig(t, cfg)
+			applyHookMigrations(t, env.pool)
+
+			credentials := map[string]any{"email": current, "password": "correct-horse-battery", "email_confirm": true}
+			if rec := env.do(t, http.MethodPost, "/admin/users", credentials, env.serviceRoleToken(t)); rec.Code != http.StatusOK {
+				t.Fatalf("create user = %d %s", rec.Code, rec.Body.String())
+			}
+			session := decodeInto[AccessTokenResponse](t, env.do(t, http.MethodPost, "/token?grant_type=password", credentials, ""), http.StatusOK)
+			if rec := env.do(t, http.MethodPut, "/user", map[string]any{"email": changed}, session.Token); rec.Code != http.StatusOK {
+				t.Fatalf("PUT /user = %d %s", rec.Code, rec.Body.String())
+			}
+
+			if len(calls) != 1 {
+				t.Fatalf("hook calls = %d, want 1", len(calls))
+			}
+			data, user := calls[0].EmailData, calls[0].User
+			if data.EmailActionType != "email_change" {
+				t.Errorf("email_action_type = %q", data.EmailActionType)
+			}
+			if user.Email != current || user.EmailChange != changed {
+				t.Errorf("user.email = %q, new_email = %q", user.Email, user.EmailChange)
+			}
+			if len(user.Identities) != 1 || user.Identities[0].Provider != ProviderEmail {
+				t.Errorf("user.identities = %+v, want the email identity", user.Identities)
+			}
+
+			codes := map[string]string{changed: data.Token}
+			hashes := map[string]string{changed: data.TokenHash}
+			if secure {
+				codes = map[string]string{changed: data.TokenNew, current: data.Token}
+				hashes[current] = data.TokenHashNew
+			} else if data.TokenNew != "" || data.TokenHashNew != "" {
+				t.Errorf("token_new = %q, token_hash_new = %q, want neither", data.TokenNew, data.TokenHashNew)
+			}
+			for address, code := range codes {
+				var owner string
+				if err := env.pool.QueryRow(context.Background(),
+					`select relates_to from auth.one_time_tokens where token_hash = $1`, hashes[address]).Scan(&owner); err != nil || owner != address {
+					t.Errorf("the hash for %s belongs to %q (%v)", address, owner, err)
+				}
+				if rec := env.do(t, http.MethodPost, "/verify",
+					map[string]any{"type": mailEmailChange, "email": address, "token": code}, ""); rec.Code != http.StatusOK {
+					t.Errorf("code for %s = %d %s", address, rec.Code, rec.Body.String())
+				}
+			}
+			credentials["email"] = changed
+			if rec := env.do(t, http.MethodPost, "/token?grant_type=password", credentials, ""); rec.Code != http.StatusOK {
+				t.Errorf("sign-in with the new address = %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestSendSMSHookSuppressesProvider(t *testing.T) {
-	var hits int32
-	srv := jsonHookServer(t, http.StatusOK, `{}`, &hits)
+	var calls []SendSMSInput
+	srv := recordingHookServer(t, func(body []byte) {
+		var in SendSMSInput
+		if err := json.Unmarshal(body, &in); err != nil {
+			t.Errorf("payload: %v", err)
+		}
+		calls = append(calls, in)
+	})
 
 	cfg := testConfig()
 	cfg.External["phone"] = ProviderConfig{Enabled: true}
@@ -254,8 +347,11 @@ func TestSendSMSHookSuppressesProvider(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
-	if atomic.LoadInt32(&hits) == 0 {
-		t.Fatal("send_sms hook was not called")
+	if len(calls) != 1 {
+		t.Fatalf("send_sms hook calls = %d, want 1", len(calls))
+	}
+	if ids := calls[0].User.Identities; len(ids) != 1 || ids[0].Provider != ProviderPhone {
+		t.Errorf("user.identities = %+v, want the phone identity", ids)
 	}
 }
 
@@ -268,22 +364,27 @@ func TestHookMetadataCarriesInstance(t *testing.T) {
 		mu     sync.Mutex
 		bodies []map[string]any
 	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := recordingHookServer(t, func(raw []byte) {
 		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.Unmarshal(raw, &body)
 		mu.Lock()
 		bodies = append(bodies, body)
 		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	t.Cleanup(srv.Close)
+	})
 
 	cfg := testConfig()
 	cfg.Mailer.Autoconfirm = false // force a confirmation email through the hook
 	cfg.Hooks.SendEmail = HookEndpointConfig{Enabled: true, URI: srv.URL, Secrets: []string{testHookSecret}}
 	env := newTestEnvWithConfig(t, cfg)
 	applyHookMigrations(t, env.pool)
+	router := chi.NewRouter()
+	Register(router, Deps{
+		Pool: env.pool, Tokens: env.tokens, Mailer: env.mailer, Config: cfg,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Settings: func(_ context.Context, id string) (*ports.AuthSettings, error) {
+			return &ports.AuthSettings{APIExternalURL: "https://" + id + ".test/auth/v1"}, nil
+		},
+	})
 
 	signup := func(email, instance string) {
 		t.Helper()
@@ -294,7 +395,7 @@ func TestHookMetadataCarriesInstance(t *testing.T) {
 			req = req.WithContext(ports.ContextWithInstance(req.Context(), instance))
 		}
 		rec := httptest.NewRecorder()
-		env.router.ServeHTTP(rec, req)
+		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("signup %s: status = %d; body = %s", email, rec.Code, rec.Body.String())
 		}

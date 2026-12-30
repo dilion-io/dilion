@@ -150,11 +150,14 @@ e2e-token: ## dev service_role JWT 발급 (web/.env.local 갱신용)
 
 ci: test-db openapi-check web-check ## CI가 실행하는 전체 게이트
 
-# 기본은 flagged 프로파일(OAuth 서버/passkeys/manual-linking 활성) — 51/69 op 검증.
-# 기능 플래그 없는 기본 프로파일만 원하면: make parity PARITY_FLAGS=0
+# 프로파일은 단계별로 앞 단계를 포함한다.
+#   0  기능 플래그 없음
+#   1  flagged: OAuth 서버/passkeys/manual-linking/전화 활성 (기본값)
+#   2  counterparts: 가짜 OAuth provider, 메일함(send_email 훅), SAML IdP 추가 — 70/75 op
 PARITY_FLAGS ?= 1
 PARITY_BASE_FILE := -f test/parity/compose.parity.yml
-PARITY_FLAGS_FILE := $(if $(filter-out 0,$(PARITY_FLAGS)),-f test/parity/compose.parity.flags.yml,)
+PARITY_FLAGS_FILE := $(if $(filter-out 0,$(PARITY_FLAGS)),-f test/parity/compose.parity.flags.yml,) \
+	$(if $(filter 2,$(PARITY_FLAGS)),-f test/parity/compose.parity.counterparts.yml,)
 PARITY := $(COMPOSE) $(PARITY_BASE_FILE) $(PARITY_FLAGS_FILE)
 PARITY_DILION_URL ?= http://localhost:8787/auth/v1
 PARITY_GOTRUE_URL ?= http://localhost:9999

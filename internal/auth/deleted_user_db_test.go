@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/dilion-io/dilion/internal/webauthntest"
 )
 
 // An account erased before erasure released its identities still has the
@@ -56,7 +58,7 @@ func TestOAuthSignUpAfterErasureStartsAFreshAccount(t *testing.T) {
 func TestPasskeySignInRefusesDeletedUser(t *testing.T) {
 	env := newPasskeyEnv(t, nil)
 	session := env.signup(t, "passkey-deleted@dilion.test", "correct-horse-battery")
-	va := newVirtualAuthenticator(testRPID, testRPOrgin)
+	va := webauthntest.New(testRPID, testRPOrgin)
 	env.registerPasskey(t, session.Token, va)
 
 	if rec := env.do(t, http.MethodDelete, "/admin/users/"+session.User.ID,
@@ -108,7 +110,7 @@ func TestGrantSessionRefusesBannedUser(t *testing.T) {
 func TestSoftDeleteRemovesCredentials(t *testing.T) {
 	env := newPasskeyEnv(t, nil)
 	session := env.signup(t, "soft-creds@dilion.test", "correct-horse-battery")
-	env.registerPasskey(t, session.Token, newVirtualAuthenticator(testRPID, testRPOrgin))
+	env.registerPasskey(t, session.Token, webauthntest.New(testRPID, testRPOrgin))
 	env.enableMFA(t, session.User.ID)
 	if rec := env.do(t, http.MethodDelete, "/admin/users/"+session.User.ID,
 		map[string]any{"should_soft_delete": true}, env.serviceRoleToken(t)); rec.Code != http.StatusOK {

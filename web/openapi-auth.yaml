@@ -248,7 +248,7 @@ paths:
         what this deployment can actually verify (`["ES256"]` or `["ES384"]` with a key set,
         `["HS256"]` on the symmetric-only path, several during a rotation) instead of a hard-coded
         list; and the issuer
-        falls back to `SITE_URL + /auth/v1` when `JWT_ISSUER` is unset. Note that access tokens
+        falls back to `API_EXTERNAL_URL` when `JWT_ISSUER` is unset. Note that access tokens
         only carry an `iss` claim when `JWT_ISSUER` is configured.
 
         Served with `Cache-Control: public, max-age=600`. No authentication.
@@ -4108,7 +4108,7 @@ components:
       properties:
         issuer:
           type: string
-          description: '`JWT_ISSUER`, or `SITE_URL + /auth/v1` when unset.'
+          description: '`JWT_ISSUER`, or `API_EXTERNAL_URL` when unset.'
         authorization_endpoint:
           type: string
         token_endpoint:

@@ -194,7 +194,8 @@ func newAPI(d Deps) *api {
 	cfg := d.Config
 	if cfg == nil {
 		cfg = DefaultConfig()
-	} else if err := cfg.Validate(); err != nil {
+	}
+	if err := cfg.Validate(); err != nil {
 		// A caller-supplied Config is validated here so a bad allow-list or
 		// captcha setting fails at mount time, not on the first request.
 		panic(err)
@@ -226,6 +227,12 @@ func newAPI(d Deps) *api {
 		a.outbound = *d.OutboundNetworks
 	}
 	a.limiters = buildLimiters(cfg)
+	// Right behind a proxy that adds the path, and otherwise a value copied from
+	// a setup where the API is at the root: every link would be dead.
+	if u := cfg.APIExternalURL; !strings.HasSuffix(u, APIMountPath) {
+		a.log.Warn("auth: API_EXTERNAL_URL does not end in "+APIMountPath+", where this server mounts the API; links built on it need a proxy that maps it there",
+			"api_external_url", u)
+	}
 	return a
 }
 
@@ -879,7 +886,10 @@ func (a *api) issueAccessToken(ctx context.Context, q querier, u *User, sessionI
 				return "", time.Time{}, internalServerError("Database error loading AMR claims").withInternal(cerr)
 			}
 		}
-		aal, amr := computeAAL(amrClaims)
+		aal, amr, aerr := sessionAssurance(ctx, q, u.ID, amrClaims)
+		if aerr != nil {
+			return "", time.Time{}, aerr
+		}
 		extra["session_id"] = sessionID
 		extra["aal"] = aal
 		extra["amr"] = amr

@@ -289,7 +289,10 @@ func (a *api) issueOAuthAccessToken(ctx context.Context, q querier, u *User, ses
 	if cerr != nil {
 		return "", time.Time{}, internalServerError("Database error loading AMR claims").withInternal(cerr)
 	}
-	aal, amr := computeAAL(amrClaims)
+	aal, amr, err := sessionAssurance(ctx, q, u.ID, amrClaims)
+	if err != nil {
+		return "", time.Time{}, err
+	}
 
 	extra := map[string]any{
 		"phone":         u.Phone,
@@ -323,7 +326,7 @@ func (a *api) issueOAuthAccessToken(ctx context.Context, q querier, u *User, ses
 	for k, v := range extra {
 		claims[k] = v
 	}
-	claims, err := a.runTokenClaimsHook(ctx, u.ID, claims, tokenAuthMethod("", amrClaims))
+	claims, err = a.runTokenClaimsHook(ctx, u.ID, claims, tokenAuthMethod("", amrClaims))
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -559,6 +562,11 @@ func (a *api) signIDToken(ctx context.Context, p idTokenParams) (string, error) 
 		return "", errIDTokenRequiresECKey
 	}
 
+	issuer, err := a.issuer(ctx, ts)
+	if err != nil {
+		return "", err
+	}
+
 	now := a.now()
 	authTime := now
 	switch {
@@ -576,8 +584,8 @@ func (a *api) signIDToken(ctx context.Context, p idTokenParams) (string, error) 
 			ExpiresAt: jwt.NewNumericDate(now.Add(idTokenTTL)),
 			// DEVIATION: upstream emits config.JWT.Issuer, which may be empty.
 			// `iss` is REQUIRED by OIDC Core §2, so Dilion always emits the
-			// discovery document's issuer (JWT_ISSUER, else SiteURL+/auth/v1).
-			Issuer: issuerURL(a.site(ctx), ts),
+			// discovery document's issuer.
+			Issuer: issuer,
 		},
 		AuthTime: authTime.Unix(),
 		ClientID: p.ClientID,

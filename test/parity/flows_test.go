@@ -14,23 +14,28 @@
 // (status + headers + body/redirect/jwt), and each step maps to an operationId
 // for coverage. This is what unlocks the admin user lifecycle, the full MFA/TOTP
 // enrol→challenge→verify chain, the admin factor surface, and the
-// generate_link→verify OTP-consuming email flows — none of which have a real
-// inbox, external IdP, or SMS in this environment.
+// generate_link→verify OTP-consuming email flows. The flows that need a second
+// party are in flows_counterparts_test.go.
 package parity
 
 import (
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pquerna/otp/totp"
+
+	"github.com/dilion-io/dilion/internal/webauthntest"
 )
 
-// step is one request within a flow. Path and body may contain {{tokens}} that
-// are substituted from the flow's base credential and from values captured by
-// earlier steps ON THE SAME SERVER.
+// step is one request within a flow — or, with mail set, one look into a
+// mailbox. Path and body may contain {{tokens}} that are substituted from the
+// flow's base credential and from values captured by earlier steps ON THE SAME
+// SERVER.
 type step struct {
 	name   string
 	method string
@@ -40,35 +45,64 @@ type step struct {
 	// "cap:VAR" = a token captured by an earlier step.
 	token   string
 	headers map[string]string
-	body    string // may contain {{captured}} placeholders and {{totp:VAR}}
+	body    string // may contain {{captured}} placeholders in any form subst knows
 	compare bodyCompare
 	// wantStatus, when non-zero, asserts BOTH servers returned it.
 	wantStatus int
+	// prepare runs once per server before the request and leaves what the other
+	// party answers (a passkey assertion, a signed SAML response) in side.vars.
+	prepare func(*testing.T, *flowSide)
 	// capture pulls values out of THIS server's response body into the flow's
 	// per-server var map: varName -> dot-path ("id", "totp.secret",
-	// "access_token"). Captured values feed later steps' {{varName}}.
+	// "access_token"), or "$" for the whole body. Captured values feed later
+	// steps' {{varName}}.
 	capture map[string]string
+	// captureURL does the same from the parameters (query or fragment) of the
+	// Location header, or of the redirect target the body returns.
+	captureURL map[string]string
+	// mail makes the step read a mailbox instead of sending a request: the
+	// address must hold exactly one undelivered send_email hook payload on both
+	// servers. They are compared like a body, and capture reads from them.
+	mail string
 	// skipCompare marks a step as pure setup (its cross-server diff is ignored);
 	// it still runs and still captures.
 	skipCompare bool
+}
+
+// flowSide is one server's half of a running flow.
+type flowSide struct {
+	name   string // "dilion" | "gotrue", also the mailbox it delivers to
+	base   string
+	creds  map[string]*serverCreds
+	vars   map[string]string
+	fakes  *counterparts
+	device *webauthntest.Authenticator
 }
 
 // flow is a sequence of steps sharing a per-server capture map.
 type flow struct {
 	name string
 	// cred is the base credential for steps whose token is "": a bootstrapped
-	// fixture name ("userC") or "service_role".
+	// fixture name ("userC"), "service_role" or "none".
 	cred string
 	// freshEmail, when true, seeds {{flow_email}} with an address unique to this
 	// flow+run, IDENTICAL on both servers (so admin-created users are comparable).
 	freshEmail bool
-	// profile gates the flow on the feature-flag twin, like scenario.profile.
+	// profile gates the flow on the running stack; see profileMatches.
 	profile string
 	steps   []step
 }
 
 // flows is the multi-step slice. Ops each step maps to are resolved for coverage.
-func flows() []flow {
+func flows(t *testing.T) []flow {
+	all := coreFlows()
+	for _, more := range [][]flow{oauthServerFlows(), passkeyFlows(), mailFlows(), externalFlows(), samlFlows(t)} {
+		all = append(all, more...)
+	}
+	return all
+}
+
+func coreFlows() []flow {
 	return []flow{
 		// ---- Admin user lifecycle (service_role): create → get → update → delete.
 		{
@@ -235,38 +269,42 @@ func flows() []flow {
 func jsonHdr() map[string]string { return map[string]string{"Content-Type": "application/json"} }
 
 // runFlow executes flow f against both servers, threading each server's own
-// captured state, and diffs every non-setup step. It returns the ops it touched
-// plus the KNOWN/FAIL tallies (added to the caller's totals).
+// captured state, and diffs every non-setup step. It returns the KNOWN/FAIL
+// tallies (added to the caller's totals). A step that does not get what the next
+// ones need ends the flow: their failures would only repeat its own.
 func (e *harnessEnv) runFlow(t *testing.T, f flow, dilionCreds, gotrueCreds map[string]*serverCreds, serviceRole string, hit map[string]bool, operationResults map[string]OperationResult) (known, fail int) {
 	t.Helper()
-	// {{flow_email}} is identical on both servers so admin-created users compare.
-	flowEmail := fmt.Sprintf("parity-%s-%d@example.test", f.name, time.Now().UnixNano())
-
-	dVars := map[string]string{}
-	uVars := map[string]string{}
+	dilion := &flowSide{name: "dilion", base: e.dilionURL, creds: dilionCreds, vars: map[string]string{"run": runID}, fakes: e.fakes}
+	gotrue := &flowSide{name: "gotrue", base: e.gotrueURL, creds: gotrueCreds, vars: map[string]string{"run": runID}, fakes: e.fakes}
 	if f.freshEmail {
-		dVars["flow_email"] = flowEmail
-		uVars["flow_email"] = flowEmail
+		// {{flow_email}} is identical on both servers so admin-created users compare.
+		flowEmail := fmt.Sprintf("parity-%s-%s@example.test", f.name, runID)
+		dilion.vars["flow_email"] = flowEmail
+		gotrue.vars["flow_email"] = flowEmail
 	}
 
-	for _, st := range f.steps {
-		st := st
+	for i, st := range f.steps {
+		broken := false
 		t.Run(f.name+"/"+st.name, func(t *testing.T) {
+			broken = true // until the end of the step is reached
+			if st.prepare != nil {
+				st.prepare(t, dilion)
+				st.prepare(t, gotrue)
+			}
 			// Resolve the op from the (substituted) Dilion path for coverage.
-			dPath := subst(st.path, dVars)
-			op := e.contract.Resolve(st.method, dPath)
+			op := mailOp
+			if st.mail == "" {
+				op = e.contract.Resolve(st.method, subst(st.path, dilion.vars))
+			}
 			if op != "" {
 				hit[op] = true
-				result := operationResults[op]
-				result.Exercised = true
-				operationResults[op] = result
 			}
 			completed, compared, positive := false, false, false
 			finish := trackOperation(operationResults, op)
 			defer func() { finish(completed, compared, positive, t.Failed()) }()
 
-			dStatus, dHdr, dBody := e.execStep(t, e.dilionURL, f, st, dilionCreds, serviceRole, dVars)
-			uStatus, uHdr, uBody := e.execStep(t, e.gotrueURL, f, st, gotrueCreds, serviceRole, uVars)
+			dStatus, dHdr, dBody := e.execStep(t, dilion, f, st, serviceRole)
+			uStatus, uHdr, uBody := e.execStep(t, gotrue, f, st, serviceRole)
 			if dStatus == http.StatusNotImplemented && op != "" {
 				result := operationResults[op]
 				result.Unimplemented = true
@@ -281,14 +319,16 @@ func (e *harnessEnv) runFlow(t *testing.T, f flow, dilionCreds, gotrueCreds map[
 					t.Errorf("upstream status=%d, step expected %d (body=%s)", uStatus, st.wantStatus, truncate(uBody))
 				}
 			}
+			captured := captureStep(t, st, dilion, dHdr, dBody)
+			captured = captureStep(t, st, gotrue, uHdr, uBody) && captured
 			if st.skipCompare {
-				completed = true
+				completed, broken = true, !captured
 				return
 			}
 
-			diffs := e.diffStep(st, dStatus, uStatus, dHdr, uHdr, dBody, uBody)
+			diffs := e.diff(st.compare, dStatus, uStatus, dHdr, uHdr, dBody, uBody)
 			compared = true
-			positive = dStatus >= 200 && dStatus < 300 && uStatus >= 200 && uStatus < 300
+			positive = succeeded(dStatus, dHdr) && succeeded(uStatus, uHdr)
 			for _, d := range diffs {
 				if dev := Match(e.devs, op, d); dev != nil {
 					known++
@@ -304,31 +344,44 @@ func (e *harnessEnv) runFlow(t *testing.T, f flow, dilionCreds, gotrueCreds map[
 				operationResults[op] = result
 				t.Errorf("FAIL   %-28s %s", op, d)
 			}
-			completed = true
+			completed, broken = true, !captured
 			if len(diffs) == 0 {
 				t.Logf("green  %-28s (%s %s)", op, st.method, st.path)
 			}
 		})
+		if broken && i < len(f.steps)-1 {
+			t.Errorf("flow %s stopped after step %q: %d step(s) not run", f.name, st.name, len(f.steps)-1-i)
+			break
+		}
 	}
 	return known, fail
 }
 
-// execStep issues one flow step against base, substituting captured vars into the
-// path/body, selecting the bearer token, and applying this step's captures to the
-// server-local var map.
-func (e *harnessEnv) execStep(t *testing.T, base string, f flow, st step, creds map[string]*serverCreds, serviceRole string, vars map[string]string) (int, http.Header, []byte) {
+// mailOp stands in for an operationId on mailbox steps, which exercise the
+// send_email hook contract rather than an endpoint.
+const mailOp = "sendEmailHook"
+
+// execStep issues one flow step against a server, substituting captured vars
+// into the path/body and selecting the bearer token.
+func (e *harnessEnv) execStep(t *testing.T, s *flowSide, f flow, st step, serviceRole string) (int, http.Header, []byte) {
 	t.Helper()
 
 	// Base credential fields available to substitution.
-	if c := creds[f.cred]; c != nil {
-		vars["email"] = c.email
-		vars["password"] = c.password
-		vars["access_token"] = c.accessToken
-		vars["refresh_token"] = c.refreshToken
+	if c := s.creds[f.cred]; c != nil {
+		s.vars["email"] = c.email
+		s.vars["password"] = c.password
+		s.vars["access_token"] = c.accessToken
+		s.vars["refresh_token"] = c.refreshToken
 	}
 
-	path := subst(st.path, vars)
-	body := subst(st.body, vars)
+	if st.mail != "" {
+		address := subst(st.mail, s.vars)
+		mails := s.fakes.takeMail(s.name, address)
+		if len(mails) != 1 {
+			t.Fatalf("%s sent %d mails to %s, want 1", s.name, len(mails), address)
+		}
+		return http.StatusOK, nil, mails[0]
+	}
 
 	// Select the bearer token for this step.
 	tokenSel := st.token
@@ -338,50 +391,65 @@ func (e *harnessEnv) execStep(t *testing.T, base string, f flow, st step, creds 
 	token := ""
 	switch {
 	case tokenSel == "none":
-		token = ""
 	case tokenSel == "service_role":
 		token = serviceRole
 	case strings.HasPrefix(tokenSel, "cap:"):
-		token = vars[strings.TrimPrefix(tokenSel, "cap:")]
+		token = s.vars[strings.TrimPrefix(tokenSel, "cap:")]
 	default:
-		if c := creds[tokenSel]; c != nil {
-			token = c.accessToken
+		c := s.creds[tokenSel]
+		if c == nil {
+			t.Fatalf("flow %q step %q references unknown credential %q", f.name, st.name, tokenSel)
 		}
+		token = c.accessToken
 	}
 
-	status, hdr, respBody, err := e.do(base, st.method, path, token, st.headers, body)
+	status, hdr, respBody, err := e.do(s.base, st.method, subst(st.path, s.vars), token, st.headers, subst(st.body, s.vars))
 	if err != nil {
-		t.Fatalf("flow %q step %q request to %s: %v", f.name, st.name, base, err)
-	}
-	for varName, jsonPath := range st.capture {
-		vars[varName] = getPath(respBody, jsonPath)
+		t.Fatalf("flow %q step %q request to %s: %v", f.name, st.name, s.base, err)
 	}
 	return status, hdr, respBody
 }
 
-// diffStep mirrors harnessEnv.diff but for a flow step's compare mode.
-func (e *harnessEnv) diffStep(st step, dStatus, uStatus int, dHdr, uHdr http.Header, dBody, uBody []byte) []Diff {
-	var diffs []Diff
-	if dStatus != uStatus {
-		diffs = append(diffs, Diff{Kind: "status", Path: "status", Dilion: dStatus, Upstream: uStatus})
-	}
-	diffs = append(diffs, DiffHeaders(dHdr, uHdr)...)
-	switch st.compare {
-	case compareNone:
-	case compareRedirect:
-		diffs = append(diffs, DiffRedirect(dHdr.Get("Location"), uHdr.Get("Location"))...)
-	case compareTopKeys:
-		diffs = append(diffs, diffTopKeys(dBody, uBody)...)
-	case compareFull:
-		diffs = append(diffs, DiffJSON("", NormalizeJSON(dBody), NormalizeJSON(uBody))...)
-		if dt, ut := rawField(dBody, "access_token"), rawField(uBody, "access_token"); dt != "" && ut != "" {
-			diffs = append(diffs, DiffJWTClaims(dt, ut)...)
+// captureStep applies the step's captures to the server's vars and reports
+// whether it found all of them.
+func captureStep(t *testing.T, st step, s *flowSide, hdr http.Header, body []byte) bool {
+	t.Helper()
+	ok := true
+	for name, path := range st.capture {
+		if s.vars[name] = getPath(body, path); s.vars[name] == "" {
+			t.Errorf("%s: no %q in the response (body=%s)", s.name, path, truncate(body))
+			ok = false
 		}
 	}
-	return diffs
+	if len(st.captureURL) == 0 {
+		return ok
+	}
+	target := hdr.Get("Location")
+	for _, field := range []string{"url", "redirect_url"} {
+		if target == "" {
+			target = getPath(body, field)
+		}
+	}
+	loc, err := url.Parse(target)
+	if err != nil {
+		t.Errorf("%s: redirect target %q: %v", s.name, target, err)
+		return false
+	}
+	params, _ := url.ParseQuery(loc.Fragment)
+	for k, v := range loc.Query() {
+		params[k] = v
+	}
+	for name, param := range st.captureURL {
+		if s.vars[name] = params.Get(param); s.vars[name] == "" {
+			t.Errorf("%s: no %q in the redirect %q (body=%s)", s.name, param, target, truncate(body))
+			ok = false
+		}
+	}
+	return ok
 }
 
-// subst replaces {{name}} and {{totp:name}} placeholders in s from vars. A
+// subst replaces {{name}}, {{url:name}} (query-escaped), {{json:name}} (a JSON
+// string, quotes included) and {{totp:name}} placeholders in s from vars. A
 // {{totp:secret}} placeholder computes the current RFC-6238 TOTP code from the
 // base32 secret stored in vars["secret"].
 func subst(s string, vars map[string]string) string {
@@ -403,6 +471,10 @@ func subst(s string, vars map[string]string) string {
 		if strings.HasPrefix(name, "totp:") {
 			secret := vars[strings.TrimPrefix(name, "totp:")]
 			val = computeTOTP(secret)
+		} else if v, ok := strings.CutPrefix(name, "url:"); ok {
+			val = url.QueryEscape(vars[v])
+		} else if v, ok := strings.CutPrefix(name, "json:"); ok {
+			val = compact(vars[v])
 		} else {
 			val = vars[name]
 		}
@@ -427,13 +499,23 @@ func computeTOTP(secret string) string {
 // getPath extracts a dotted field path ("totp.secret") from a JSON body as a
 // string; returns "" when absent.
 func getPath(body []byte, path string) string {
+	if path == "$" {
+		return string(body)
+	}
 	v := jsonDecode(body)
 	for _, seg := range strings.Split(path, ".") {
-		m, ok := v.(map[string]any)
-		if !ok {
+		switch t := v.(type) {
+		case map[string]any:
+			v = t[seg]
+		case []any:
+			i, err := strconv.Atoi(seg)
+			if err != nil || i >= len(t) {
+				return ""
+			}
+			v = t[i]
+		default:
 			return ""
 		}
-		v = m[seg]
 	}
 	switch t := v.(type) {
 	case string:
@@ -441,6 +523,6 @@ func getPath(body []byte, path string) string {
 	case nil:
 		return ""
 	default:
-		return fmt.Sprintf("%v", t)
+		return compact(t)
 	}
 }

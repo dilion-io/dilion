@@ -283,24 +283,21 @@ func TestEncodeRedirectURL(t *testing.T) {
 // plant an attacker's domain into a confirmation link.
 func TestExternalHostRejectsForeignHost(t *testing.T) {
 	cfg := testConfig()
-	cfg.SiteURL = "https://app.test"
-	cfg.Mailer.ExternalHosts = []string{"auth.app.test"}
+	cfg.SiteURL = "https://site.test"
+	cfg.Mailer.ExternalHosts = []string{"auth.app.test", ""}
 	a := &api{cfg: cfg}
 
-	r := httptest.NewRequest("GET", "http://evil.test/verify", nil)
-	r.Host = "evil.test"
-	if got := a.externalHost(r).String(); got != "https://app.test" {
-		t.Errorf("forged Host was trusted: %q", got)
-	}
-
-	r.Host = "auth.app.test"
-	if got := a.externalHost(r).String(); got != "http://auth.app.test" {
-		t.Errorf("allow-listed external host = %q", got)
-	}
-
-	r.Host = "app.test"
-	if got := a.externalHost(r).String(); got != "http://app.test" {
-		t.Errorf("SiteURL host = %q", got)
+	for host, want := range map[string]string{
+		"evil.test":     "https://app.test/auth/v1",
+		"":              "https://app.test/auth/v1",
+		"site.test":     "https://app.test/auth/v1", // the application's host, not the API's
+		"auth.app.test": "http://auth.app.test/auth/v1",
+	} {
+		r := httptest.NewRequest("GET", "http://x/verify", nil)
+		r.Host = host
+		if got, err := a.externalHost(r); err != nil || got.String() != want {
+			t.Errorf("Host %q: base = %v (%v), want %s", host, got, err, want)
+		}
 	}
 }
 

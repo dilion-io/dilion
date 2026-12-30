@@ -66,7 +66,7 @@ func (a *api) reauthenticate(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	if err := a.inTx(ctx, func(tx pgx.Tx) error {
-		return a.sendReauthentication(ctx, tx, user)
+		return a.sendReauthentication(ctx, tx, r, user)
 	}); err != nil {
 		return err
 	}

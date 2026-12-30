@@ -1,0 +1,68 @@
+# COUNTERPARTS overlay for the parity stack. Layer it on top of
+# compose.parity.yml AND compose.parity.flags.yml (`make parity PARITY_FLAGS=2`)
+# to wire both servers to the parties they talk to in production, all faked by
+# the test process (counterparts_test.go):
+#
+#   - a GitHub-compatible OAuth provider  http://host.docker.internal:9777
+#   - a send_email hook as the mailbox    http://host.docker.internal:9777/hook/<side>
+#   - a SAML identity provider            (answers through the client, no listener)
+#
+# Nothing is autoconfirmed here, so signups go through the mailbox.
+#
+# The rate limits are out of the way: every request comes from one address.
+#
+# Every secret below is a throwaway made for this stack.
+x-parity-github: &github_url "http://host.docker.internal:9777"
+x-parity-hook-secret: &hook_secret "v1,whsec_cGFyaXR5LXNlbmQtZW1haWwtaG9vay1zZWNyZXQtMDE="
+x-parity-saml-key: &saml_key "MIIEoQIBAAKCAQEAnZQ8xTrDXRl6vhCB3+GusembE8d2nMvq8MNxn/wCGvwZbHDQccrwdGKAxzE7iDiFTwBo3xqxbkIMyUruvQ4/UZ3CG0aLxEI/5sn5JKdciv5ssyrorsh+cqN8rZHMhrStNnUl6K/ucOpn6Bkv7L6pcaRPFqTVHjC1UuC67WLgOFNQkt8PUNBdxgUr6sD9Ac5AFYLzCAtJ4znl6EFPdVyg+OX6aUgpmx5p+g/oahe7qPGGow9Rrrdxf1APMchCaXVSzysPoqxn6yqOhRBWPl0c85PsP1jaoi37uVkzOiHZ5ktBdKiFrjFmnflBxGebdtDlHK/ESVhhpPowA70FyafgtQIDAQABAoH/Ma9M7ldxWTruQxariMjeuZJ8n94q2Xiu6BXYXlXKgrL+9A9Fqf05TNrQGFtv7oqLRgd7nn/caLaLTONfK0+teMGknoCm0jiBCXAL34BsmIdRCTZbaIjq5gKrBPfsrJ8mB5OnPWC90B2yTQWRbPFF4lTlZ8etIFfG8EXdk0rv5V27N2Uxj1Ld2LigERqRuAa+KBR0JOM5RqcAK/OdAnRgoOIKx09Rz5fY0rbgD+zZ3rf74xJ8uMDNg3Vbx0wlb6h1wjfwAiSF7pxLZwK1pB7+JVFSNwwiImNhHoXp20KwsqIoTCDURJUxuRLvPR+N655XOJuMixAGlgRMEIaRce6hAoGBANw8aYlefOJUjflsUjyWH8LQRo5UAP/dveqDozdvHe3yYhXE808rbqOch7iWHhfkjK1ZdDphYxYsvnGtmbCucThvuPkUqprwHAMp24vliMsiiN/qid3/JE3fAdUMj2vKO8VVvf7aeAPXZ9aLR7TwzTJvdfjGmwfc4qcfH4sdAO5RAoGBALcrEaVmha50eVzMvCNUUBlzS5WOI6Xo0Ii1lc8WQxCybBWxJCIMCAxRbgqX+WVVBmz56KxpfGJvPE2tshSUR+2hTwLzPdgpQRbODpQ1nWcG3lG2gT8Q9sAqoXpTQF6678vb7VNfwKChj+GnXkHXJbpV6cPwjZaFU4BU2AUah78lAoGAPrvGpCaSFDZZqq68Th3FNkz1jB1Jm5iiPGb62xN/xwPABMtxMyAACALSdjXspImpuMc+YFLVUr+0D9WPbdCC17ybR/gnELNMh2oo65SafqJ7sqywUNgYk0Xu060cPWwB0pg14p6AiTeWkHpkFppxGOi/BfostvSoa0pmRc4hMcECgYEAqqqunnaQSKSuEBGTmzeMCqqq2oa+IHB1HWxUUchkZMJagzuydybOuOuGpMhF0G0Qt6mDamI/S1hpz9bv/szK2Fdcz1rlXOvTgfQtEVuDdeOocmqisqiTwSn3m4rGh32WwVQCJZUqXoErFw5jfOWCecRjM/aHdqBz1Tc4sEiwAyECgYBuNHuCGBFZg9vv/wSA/5Jca7sEZSxC35U8LtyQVYgDJn8l+9eCwAjirt+ntPF4rakDXy2VklQEE8kcNxs2jI5kY/Ah0gc9r67Flzd2CcszT/sQTowAWPgANyAWL2YrrDeXVKNoXfKlf7IhOl3IEssCmWVltDjSeHKYw3ffEDXBKQ=="
+
+services:
+  gotrue:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment:
+      GOTRUE_MAILER_AUTOCONFIRM: "false"
+      GOTRUE_SMS_AUTOCONFIRM: "false"
+      GOTRUE_SMTP_MAX_FREQUENCY: "1ms"
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: "1000"
+      GOTRUE_RATE_LIMIT_OTP: "1000"
+      GOTRUE_RATE_LIMIT_VERIFY: "1000"
+      GOTRUE_RATE_LIMIT_TOKEN_REFRESH: "1000"
+      GOTRUE_RATE_LIMIT_SSO: "1000"
+      GOTRUE_RATE_LIMIT_PASSKEY: "1000"
+      GOTRUE_URI_ALLOW_LIST: "http://localhost:3000/**"
+      GOTRUE_HOOK_SEND_EMAIL_ENABLED: "true"
+      GOTRUE_HOOK_SEND_EMAIL_URI: "http://host.docker.internal:9777/hook/gotrue"
+      GOTRUE_HOOK_SEND_EMAIL_SECRETS: *hook_secret
+      GOTRUE_EXTERNAL_GITHUB_ENABLED: "true"
+      GOTRUE_EXTERNAL_GITHUB_CLIENT_ID: "parity"
+      GOTRUE_EXTERNAL_GITHUB_SECRET: "parity"
+      GOTRUE_EXTERNAL_GITHUB_URL: *github_url
+      GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI: "http://localhost:9999/callback"
+      GOTRUE_SAML_ENABLED: "true"
+      GOTRUE_SAML_PRIVATE_KEY: *saml_key
+
+  dilion:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment:
+      # The fakes sit on a private address, which Dilion refuses to call by default.
+      DILION_OUTBOUND_ALLOWED_NETWORKS: "*"
+      DILION_AUTH_MAILER_AUTOCONFIRM: "false"
+      DILION_AUTH_SMS_AUTOCONFIRM: "false"
+      DILION_AUTH_SMTP_MAX_FREQUENCY: "1ms"
+      DILION_AUTH_RATE_LIMIT_EMAIL_SENT: "1000"
+      DILION_AUTH_RATE_LIMIT_OTP: "1000"
+      DILION_AUTH_RATE_LIMIT_VERIFY: "1000"
+      DILION_AUTH_RATE_LIMIT_TOKEN_REFRESH: "1000"
+      DILION_AUTH_RATE_LIMIT_SSO: "1000"
+      DILION_AUTH_RATE_LIMIT_PASSKEY: "1000"
+      DILION_AUTH_URI_ALLOW_LIST: "http://localhost:3000/**"
+      DILION_AUTH_HOOK_SEND_EMAIL_ENABLED: "true"
+      DILION_AUTH_HOOK_SEND_EMAIL_URI: "http://host.docker.internal:9777/hook/dilion"
+      DILION_AUTH_HOOK_SEND_EMAIL_SECRETS: *hook_secret
+      DILION_AUTH_EXTERNAL_GITHUB_ENABLED: "true"
+      DILION_AUTH_EXTERNAL_GITHUB_CLIENT_ID: "parity"
+      DILION_AUTH_EXTERNAL_GITHUB_SECRET: "parity"
+      DILION_AUTH_EXTERNAL_GITHUB_URL: *github_url
+      DILION_AUTH_EXTERNAL_GITHUB_REDIRECT_URI: "http://localhost:8787/auth/v1/callback"
+      DILION_AUTH_SAML_ENABLED: "true"
+      DILION_AUTH_SAML_PRIVATE_KEY: *saml_key

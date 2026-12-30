@@ -18,6 +18,8 @@ services:
     environment:
       GOTRUE_OAUTH_SERVER_ENABLED: "true"
       GOTRUE_OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION: "true"
+      # Where the consent screen lives; required to authorize a real client.
+      GOTRUE_OAUTH_SERVER_AUTHORIZATION_PATH: "/oauth/consent"
       # Passkeys are a SEPARATE config block in upstream (not the MFA WebAuthn
       # factor): the /passkeys routes are gated by GOTRUE_PASSKEY_ENABLED.
       GOTRUE_PASSKEY_ENABLED: "true"
@@ -27,6 +29,13 @@ services:
       GOTRUE_WEBAUTHN_RP_DISPLAY_NAME: "Parity"
       GOTRUE_WEBAUTHN_RP_ORIGINS: "http://localhost:3000"
       GOTRUE_SECURITY_MANUAL_LINKING_ENABLED: "true"
+      # Phone accounts, confirmed as they sign up: the provider is never called.
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "true"
+      GOTRUE_SMS_AUTOCONFIRM: "true"
+      GOTRUE_SMS_PROVIDER: "twilio"
+      GOTRUE_SMS_TWILIO_ACCOUNT_SID: "parity"
+      GOTRUE_SMS_TWILIO_AUTH_TOKEN: "parity"
+      GOTRUE_SMS_TWILIO_MESSAGE_SERVICE_SID: "parity"
 
   dilion:
     environment:
@@ -36,3 +45,9 @@ services:
       DILION_AUTH_WEBAUTHN_RP_NAME: "Parity"
       DILION_AUTH_WEBAUTHN_RP_ORIGINS: "http://localhost:3000"
       DILION_AUTH_SECURITY_MANUAL_LINKING_ENABLED: "true"
+      DILION_AUTH_EXTERNAL_PHONE_ENABLED: "true"
+      DILION_AUTH_SMS_AUTOCONFIRM: "true"
+      DILION_AUTH_SMS_PROVIDER: "twilio"
+      DILION_AUTH_SMS_TWILIO_ACCOUNT_SID: "parity"
+      DILION_AUTH_SMS_TWILIO_AUTH_TOKEN: "parity"
+      DILION_AUTH_SMS_TWILIO_MESSAGE_SERVICE_SID: "parity"

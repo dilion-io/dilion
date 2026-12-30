@@ -65,6 +65,9 @@ config:
   # network, e.g. "10.0.0.0/8".
   # DILION_TRUSTED_PROXIES: ""
   # DILION_AUTH_SITE_URL: https://app.example.com
+  # The public address of the auth API, /auth/v1 included. Required along with
+  # DILION_AUTH_SITE_URL.
+  # DILION_AUTH_API_EXTERNAL_URL: https://auth.example.com/auth/v1
   # DILION_AUTH_URI_ALLOW_LIST: https://app.example.com/**
   # DILION_AUTH_JWT_ISSUER: https://auth.example.com/auth/v1
   # DILION_PRIVACY_POLL_INTERVAL: 30s

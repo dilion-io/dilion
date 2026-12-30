@@ -18,7 +18,7 @@ type SummaryInput struct {
 	Operations map[string]OperationResult
 	Known      int    // deviations.yaml 로 허용된 차이 수
 	Fail       int    // 허용되지 않은 차이 수
-	Profile    string // "flagged (PARITY_FLAGS=1)" / "default (flags off)"
+	Profile    string // profileLevel.String()
 	Failed     bool   // t.Failed() — 스위트 전체의 성패
 }
 
@@ -28,7 +28,7 @@ type SummaryInput struct {
 type OperationResult struct {
 	Exercised       bool
 	Compared        bool
-	Positive        bool // A 2xx response path was compared on both servers.
+	Positive        bool // A 2xx, or a redirect without an error, was compared on both servers.
 	Incomplete      bool // At least one attempted scenario did not finish.
 	AssertionFailed bool // Includes status/capture failures outside the diff engine.
 	Known           int
@@ -109,9 +109,8 @@ func renderSummary(in SummaryInput) string {
 		if len(shown) < n {
 			fmt.Fprintf(&b, "- … %d more (see the step log)\n", n-len(shown))
 		}
-		b.WriteString("\nEach uncovered op needs a capability the harness deliberately does not fake ")
-		b.WriteString("(software WebAuthn authenticator, external IdP stub, signed SAML assertion, …) — ")
-		b.WriteString("see the `TODOScaffold` doc comment in `test/parity/harness_test.go`.\n")
+		b.WriteString("\nAn uncovered op needs a higher `PARITY_FLAGS` profile or has no upstream counterpart: ")
+		b.WriteString("see `test/parity/README.md`.\n")
 		b.WriteString("\n</details>\n")
 	}
 
@@ -131,7 +130,7 @@ func operationStatus(r OperationResult) (status, evidence string) {
 	case r.AssertionFailed:
 		return "부분 호환", "응답 상태 또는 시나리오 검증 실패"
 	case !r.Positive:
-		return "미검증", "오류/리디렉션 경로만 비교 · 성공 경로 미검증"
+		return "미검증", "오류 경로만 비교 · 성공 경로 미검증"
 	default:
 		return "구현됨", "비교 실행 · diff 0"
 	}

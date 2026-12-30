@@ -344,7 +344,7 @@ func TestSignupConfirmationThenVerifyThenLogin(t *testing.T) {
 		t.Errorf("subject = %q", mail.Subject)
 	}
 	// The link resolves under the /auth/v1 mount, not upstream's bare /verify.
-	if !strings.HasPrefix(mail.link(t), "https://app.test"+DefaultMailerURLPath+"?") {
+	if !strings.HasPrefix(mail.link(t), "https://app.test/auth/v1/verify?") {
 		t.Errorf("action link = %q, want it under SiteURL", mail.link(t))
 	}
 

@@ -233,8 +233,8 @@ func TestCodeProviderFallThroughAndErrors(t *testing.T) {
 	}
 }
 
-// A stored custom provider has no redirect column, so it too must derive its
-// callback from the request. It never did: applyRequestRedirectURI existed
+// A stored custom provider has no redirect column, so its callback is derived,
+// from the address of this API as upstream. It never was: applyRequestRedirectURI existed
 // but nothing called it, so the authorization request went out with no
 // redirect_uri at all — which OIDC requires, and which a provider that matches
 // redirect URIs exactly (Dilion's own OAuth server among them) rejects. The
@@ -250,8 +250,7 @@ func TestStoredCustomProviderNowSendsRedirectURI(t *testing.T) {
 		t.Fatalf("create status = %d; body = %s", rec.Code, rec.Body.String())
 	}
 
-	// httptest requests arrive on http://example.com.
-	const want = "http://example.com/callback"
+	const want = "https://app.test/auth/v1/callback"
 	loc := redirectLocation(t, env.do(t, http.MethodGet,
 		"/authorize?provider=custom:stored&redirect_to="+url.QueryEscape("https://app.test/welcome"), nil, ""),
 		http.StatusFound)

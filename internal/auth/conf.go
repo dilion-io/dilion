@@ -47,6 +47,10 @@ const (
 	// the zero-config developer path works.
 	DefaultSiteURL = "http://localhost:5173"
 
+	// DefaultAPIExternalURL goes with DefaultSiteURL: where a server started
+	// without any configuration answers.
+	DefaultAPIExternalURL = "http://localhost:8787" + APIMountPath
+
 	// DefaultJWTExp mirrors GOTRUE_JWT_EXP (seconds).
 	DefaultJWTExp = 3600
 
@@ -65,14 +69,6 @@ const (
 
 	// DefaultSMSTemplate is upstream's fallback GOTRUE_SMS_TEMPLATE.
 	DefaultSMSTemplate = "Your code is {{ .Code }}"
-
-	// DefaultMailerURLPath is the URL path every emailed action link is built
-	// on top of (GOTRUE_MAILER_URLPATHS_*).
-	//
-	// DEVIATION: upstream's default is "/verify" because its API owns the root
-	// of its host. Dilion mounts the compatible surface under /auth/v1, so the
-	// default carries that prefix; the env overrides still work.
-	DefaultMailerURLPath = "/auth/v1/verify"
 
 	// DefaultCaptchaTimeout mirrors upstream's captcha verifier default: the
 	// HTTP timeout of one hcaptcha/turnstile siteverify call.
@@ -260,7 +256,8 @@ type MailerConfig struct {
 	OTPLength int `json:"otp_length"`
 	// Subjects mirrors GOTRUE_MAILER_SUBJECTS_*.
 	Subjects EmailContentConfig `json:"subjects"`
-	// URLPaths mirrors GOTRUE_MAILER_URLPATHS_* (defaults: "/verify").
+	// URLPaths mirrors GOTRUE_MAILER_URLPATHS_*. An empty one is the /verify of
+	// APIExternalURL.
 	URLPaths EmailContentConfig `json:"url_paths"`
 	// ExternalHosts mirrors GOTRUE_MAILER_EXTERNAL_HOSTS: extra Host values the
 	// API answers on, used to build absolute links in emails.
@@ -639,6 +636,16 @@ type Config struct {
 	// SiteURL mirrors GOTRUE_SITE_URL: the default redirect target and an
 	// always-allowed redirect destination. Defaults to DefaultSiteURL.
 	SiteURL string `json:"site_url"`
+	// APIExternalURL mirrors API_EXTERNAL_URL: the public address of this API,
+	// mount path included (https://auth.example.com/auth/v1), used as is. Email
+	// links, the send_email hook's site_url, custom providers' callback, the SAML
+	// SP URLs and the default OIDC issuer are built on it. As upstream it is
+	// required, except that a server with the default SiteURL has
+	// DefaultAPIExternalURL.
+	//
+	// It names one address, so it applies to the default instance only; other
+	// instances have ports.AuthSettings.APIExternalURL.
+	APIExternalURL string `json:"api_external_url"`
 	// URIAllowList mirrors GOTRUE_URI_ALLOW_LIST: a comma-separated list of glob
 	// patterns of additional allowed redirect URLs. See IsRedirectAllowed.
 	URIAllowList []string `json:"uri_allow_list"`
@@ -714,23 +721,8 @@ func DefaultConfig() *Config {
 			SecureEmailChangeEnabled: true,
 			OTPExp:                   3600,
 			OTPLength:                DefaultOTPLength,
-			// DILION DEFAULT: "/auth/v1/verify" (upstream defaults to
-			// "/verify"). Upstream's API is mounted at the ROOT of its own
-			// host, so "/verify" resolves correctly there; Dilion mounts the
-			// compatible surface under /auth/v1 (dilion.go), where "/verify"
-			// would produce a dead link. GOTRUE_MAILER_URLPATHS_* /
-			// DILION_AUTH_MAILER_URLPATHS_* still override, so a deployment
-			// that reverse-proxies /verify can restore upstream's value.
-			URLPaths: EmailContentConfig{
-				Invite:           DefaultMailerURLPath,
-				Confirmation:     DefaultMailerURLPath,
-				Recovery:         DefaultMailerURLPath,
-				EmailChange:      DefaultMailerURLPath,
-				MagicLink:        DefaultMailerURLPath,
-				Reauthentication: DefaultMailerURLPath,
-			},
-			ExternalHosts: []string{},
-			MaxFrequency:  time.Minute,
+			ExternalHosts:            []string{},
+			MaxFrequency:             time.Minute,
 		},
 		SMS: SMSConfig{
 			OTPExp:       60,
@@ -796,6 +788,8 @@ func LoadConfig() (*Config, error) {
 	c.Opaque.Enabled = envBool("OPAQUE_ENABLED", c.Opaque.MasterKey != "", fail)
 
 	c.SiteURL = envString("SITE_URL", c.SiteURL)
+	// Upstream documents this one without a prefix, so it is read that way too.
+	c.APIExternalURL = envString("API_EXTERNAL_URL", os.Getenv("API_EXTERNAL_URL"))
 	c.URIAllowList = envStringSlice("URI_ALLOW_LIST", c.URIAllowList)
 	c.DisableSignup = envBool("DISABLE_SIGNUP", c.DisableSignup, fail)
 	c.OTPCharacterSet = envString("OTP_CHARACTER_SET", c.OTPCharacterSet)
@@ -974,6 +968,17 @@ func (c *Config) Validate() error {
 	if _, err := url.Parse(c.SiteURL); err != nil {
 		return fmt.Errorf("auth: invalid SITE_URL %q: %w", c.SiteURL, err)
 	}
+	var err error
+	if c.APIExternalURL, err = parseAPIExternalURL(c.APIExternalURL); err != nil {
+		return err
+	}
+	if c.APIExternalURL == "" {
+		if c.SiteURL != DefaultSiteURL {
+			return fmt.Errorf("auth: API_EXTERNAL_URL is required along with SITE_URL: the public address of this API, %s included. "+
+				"Up to v0.0.9 it was taken to be %s%s", APIMountPath, strings.TrimRight(c.SiteURL, "/"), APIMountPath)
+		}
+		c.APIExternalURL = DefaultAPIExternalURL
+	}
 	if c.JWT.Exp <= 0 {
 		c.JWT.Exp = DefaultJWTExp
 	}
@@ -1022,14 +1027,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Mailer.MaxFrequency <= 0 {
 		c.Mailer.MaxFrequency = time.Minute
-	}
-	for _, p := range []*string{
-		&c.Mailer.URLPaths.Invite, &c.Mailer.URLPaths.Confirmation, &c.Mailer.URLPaths.Recovery,
-		&c.Mailer.URLPaths.EmailChange, &c.Mailer.URLPaths.MagicLink, &c.Mailer.URLPaths.Reauthentication,
-	} {
-		if strings.TrimSpace(*p) == "" {
-			*p = DefaultMailerURLPath
-		}
 	}
 	if c.SMS.MaxFrequency <= 0 {
 		c.SMS.MaxFrequency = time.Minute

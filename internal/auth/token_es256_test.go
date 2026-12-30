@@ -405,7 +405,7 @@ func TestJWKSEmptyForHS256(t *testing.T) {
 func TestWellKnownOpenIDConfiguration(t *testing.T) {
 	signing, _ := newTestJWK(t, "active-key", "sign")
 	cfg := configWithKeys(t, "", signing)
-	cfg.SiteURL = "https://app.example.com/"
+	cfg.APIExternalURL = "https://app.example.com/auth/v1"
 
 	code, body := jsonRequest(t, mustTokenService(t, cfg), cfg, "/.well-known/openid-configuration")
 	if code != http.StatusOK {
@@ -470,9 +470,9 @@ func TestWellKnownOpenIDReportsBothAlgsDuringRotation(t *testing.T) {
 	if got := doc["id_token_signing_alg_values_supported"]; !equalStrings(got, []string{"HS256"}) {
 		t.Errorf("algs = %v, want [HS256]", got)
 	}
-	// The default issuer is derived from SiteURL.
-	if doc["issuer"] != DefaultSiteURL+"/auth/v1" {
-		t.Errorf("issuer = %v, want %s/auth/v1", doc["issuer"], DefaultSiteURL)
+	// The default issuer is the address of the API.
+	if doc["issuer"] != hsCfg.APIExternalURL {
+		t.Errorf("issuer = %v, want %s", doc["issuer"], hsCfg.APIExternalURL)
 	}
 }
 

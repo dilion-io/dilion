@@ -268,12 +268,9 @@ func (c amrClaim) isAAL2Claim() bool {
 
 // computeAAL is upstream models.Session.CalculateAALAndAMR over an already
 // loaded, updated_at-descending claim list. It returns the `aal` claim and the
-// `amr` claim as the []any of {method, timestamp} maps the JWT carries.
-//
-// Deviation: upstream additionally decorates an `sso/saml` entry with the
-// provider taken from the user's single SSO identity. Dilion has no SSO
-// sign-in yet, so no entry can carry that method; the hook is left out rather
-// than written dead.
+// `amr` claim as the []any of {method, timestamp} maps the JWT carries. The
+// `provider` member of an SSO entry is added by sessionAssurance, which can read
+// the user's identities.
 func computeAAL(claims []amrClaim) (string, []any) {
 	aal := AAL1
 	amr := make([]any, 0, len(claims))
@@ -287,6 +284,29 @@ func computeAAL(claims []amrClaim) (string, []any) {
 		})
 	}
 	return aal, amr
+}
+
+// sessionAssurance is computeAAL for a token: an sso/saml entry also names the
+// SSO provider, which RLS policies read as amr[0].provider to confine rows to
+// one identity provider. As upstream, it is named only when the user's one
+// identity is an SSO identity: anything else would leave open which it was.
+func sessionAssurance(ctx context.Context, q querier, userID string, claims []amrClaim) (string, []any, error) {
+	aal, amr := computeAAL(claims)
+	for i, c := range claims {
+		if c.Method != authMethodSSOSAML {
+			continue
+		}
+		identities, err := findIdentitiesByUserID(ctx, q, userID)
+		if err != nil {
+			return "", nil, internalServerError("Database error loading identities").withInternal(err)
+		}
+		if len(identities) == 1 {
+			if provider, ok := strings.CutPrefix(identities[0].Provider, ssoProviderPrefix); ok {
+				amr[i].(map[string]any)["provider"] = provider
+			}
+		}
+	}
+	return aal, amr, nil
 }
 
 // stepUpRequired reports whether u, who has a verified MFA factor, is acting

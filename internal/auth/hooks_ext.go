@@ -187,6 +187,9 @@ func (a *api) sendEmailViaHook(ctx context.Context, tx querier, u *User, data Em
 	if !cfg.Enabled {
 		return false, nil
 	}
+	if u, err = a.hookUser(ctx, tx, u); err != nil {
+		return true, err
+	}
 	in := &SendEmailInput{
 		Metadata:  newHookMetadata(ctx, nil, HookNameSendEmail),
 		User:      u,
@@ -198,6 +201,26 @@ func (a *api) sendEmailViaHook(ctx context.Context, tx querier, u *User, data Em
 	return true, nil
 }
 
+// hookUser is u with its identities, which upstream loads with every user and
+// Dilion only where they are needed. As in hookConfig, a nil q means the pool: a
+// queued message is sent after its transaction.
+func (a *api) hookUser(ctx context.Context, q querier, u *User) (*User, error) {
+	if q == nil {
+		pool, err := a.db(ctx)
+		if err != nil {
+			return nil, err
+		}
+		q = pool
+	}
+	identities, err := findIdentitiesByUserID(ctx, q, u.ID)
+	if err != nil {
+		return nil, internalServerError("Database error loading identities").withInternal(err)
+	}
+	withIdentities := *u
+	withIdentities.Identities = identities
+	return &withIdentities, nil
+}
+
 // sendSMSViaHook is sendEmailViaHook's twin for the send_sms hook. When enabled
 // the hook OWNS SMS delivery and the built-in provider is skipped.
 func (a *api) sendSMSViaHook(ctx context.Context, tx querier, u *User, sms SMS) (handled bool, err error) {
@@ -207,6 +230,9 @@ func (a *api) sendSMSViaHook(ctx context.Context, tx querier, u *User, sms SMS) 
 	}
 	if !cfg.Enabled {
 		return false, nil
+	}
+	if u, err = a.hookUser(ctx, tx, u); err != nil {
+		return true, err
 	}
 	in := &SendSMSInput{
 		Metadata: newHookMetadata(ctx, nil, HookNameSendSMS),

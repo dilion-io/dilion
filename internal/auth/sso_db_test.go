@@ -39,7 +39,10 @@ import (
 
 // ---- harness ---------------------------------------------------------------
 
-const ssoTestSiteURL = "http://localhost:3000"
+const (
+	ssoTestSiteURL = "http://localhost:3000"
+	ssoTestAPIURL  = "http://localhost:8787/auth/v1"
+)
 
 type ssoEnv struct {
 	*testEnv
@@ -63,7 +66,7 @@ func (e *ssoEnv) samlPath(endpoint string) string {
 func ssoTestConfig(t *testing.T) *Config {
 	t.Helper()
 	cfg := testConfig()
-	cfg.SiteURL = ssoTestSiteURL
+	cfg.SiteURL, cfg.APIExternalURL = ssoTestSiteURL, ssoTestAPIURL
 	cfg.URIAllowList = []string{"http://localhost:3000/**", "https://app.test/**"}
 	cfg.SAML.Enabled = true
 	cfg.SAML.PrivateKey = testSAMLPrivateKey(t)
@@ -374,7 +377,7 @@ func TestSAMLServiceProviderMetadata(t *testing.T) {
 		t.Fatalf("SP metadata is not valid SAML metadata: %v\n%s", err, rec.Body.String())
 	}
 
-	wantEntityID := ssoTestSiteURL + "/auth/v1/sso/saml/metadata"
+	wantEntityID := ssoTestAPIURL + "/sso/saml/metadata"
 	if md.EntityID != wantEntityID {
 		t.Errorf("EntityID = %q, want %q", md.EntityID, wantEntityID)
 	}
@@ -383,7 +386,7 @@ func TestSAMLServiceProviderMetadata(t *testing.T) {
 	}
 	spd := md.SPSSODescriptors[0]
 
-	wantACS := ssoTestSiteURL + "/auth/v1/sso/saml/acs"
+	wantACS := ssoTestAPIURL + "/sso/saml/acs"
 	foundACS := false
 	for _, acs := range spd.AssertionConsumerServices {
 		if acs.Location == wantACS && acs.Binding == saml.HTTPPostBinding {
@@ -919,6 +922,42 @@ func TestSAMLACSCreatesSSOUser(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("amr = %v, want a %q entry", amr, amrSSOSAML)
+	}
+
+	// ... and the provider, which RLS policies read: on this token, on a
+	// refreshed one, and for as long as the user has no other identity.
+	provided := func(token string) any {
+		t.Helper()
+		claims, err := env.tokens.Verify(context.Background(), token)
+		if err != nil {
+			t.Fatalf("verify access token: %v", err)
+		}
+		entries, _ := claims.Extra["amr"].([]any)
+		if len(entries) != 1 {
+			t.Fatalf("amr = %v, want one entry", entries)
+		}
+		return entries[0].(map[string]any)["provider"]
+	}
+	if got := provided(accessToken); got != provider.ID {
+		t.Errorf("amr[0].provider = %v, want %s", got, provider.ID)
+	}
+	refresh := func(token string) AccessTokenResponse {
+		t.Helper()
+		return decodeInto[AccessTokenResponse](t, env.do(t, http.MethodPost, "/token?grant_type=refresh_token",
+			map[string]any{"refresh_token": token}, ""), http.StatusOK)
+	}
+	refreshed := refresh(fragment.Get("refresh_token"))
+	if got := provided(refreshed.Token); got != provider.ID {
+		t.Errorf("amr[0].provider after a refresh = %v, want %s", got, provider.ID)
+	}
+	if err := insertIdentity(context.Background(), env.pool, claims.Subject, "github", "1", JSONMap{"sub": "1"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := provided(refresh(refreshed.RefreshToken).Token); got != nil {
+		t.Errorf("amr[0].provider = %v for a user with a second identity, want none", got)
+	}
+	if _, err := env.pool.Exec(context.Background(), `delete from auth.identities where user_id = $1 and provider = 'github'`, claims.Subject); err != nil {
+		t.Fatal(err)
 	}
 
 	// The user is an SSO user with the provider identity and the mapped claims.

@@ -106,22 +106,26 @@ func (a *api) subjectFor(actionType, otp string) string {
 // magiclink through the RECOVERY path (templatemailer.GetEmailActionLink), which
 // is reproduced here.
 //
-// The fallback is DefaultMailerURLPath ("/auth/v1/verify"), NOT upstream's
-// "/verify": Dilion mounts this surface under /auth/v1, so upstream's default
-// would produce a dead link. GOTRUE_MAILER_URLPATHS_* still overrides.
-func (a *api) urlPathFor(actionType string) string {
+// The fallback is the /verify under APIExternalURL. Upstream's is a bare "/verify"
+// at the root of the host, a dead link when the API is mounted below it.
+// GOTRUE_MAILER_URLPATHS_* still overrides, resolved against the host as upstream.
+func (a *api) urlPathFor(ctx context.Context, actionType string) string {
+	fallback := "/verify"
+	if base, err := url.Parse(a.site(ctx).APIExternalURL); err == nil {
+		fallback = base.EscapedPath() + "/verify"
+	}
 	p := a.cfg.Mailer.URLPaths
 	switch actionType {
 	case mailInvite:
-		return orDefault(p.Invite, DefaultMailerURLPath)
+		return orDefault(p.Invite, fallback)
 	case mailSignup:
-		return orDefault(p.Confirmation, DefaultMailerURLPath)
+		return orDefault(p.Confirmation, fallback)
 	case mailRecovery, mailMagicLink:
-		return orDefault(p.Recovery, DefaultMailerURLPath)
+		return orDefault(p.Recovery, fallback)
 	case mailEmailChange, mailEmailChangeCurrent, mailEmailChangeNew:
-		return orDefault(p.EmailChange, DefaultMailerURLPath)
+		return orDefault(p.EmailChange, fallback)
 	}
-	return DefaultMailerURLPath
+	return fallback
 }
 
 // ---- send frequency --------------------------------------------------------
@@ -181,18 +185,17 @@ func orDefault(v, def string) string {
 // externalHost is upstream's getExternalHost: the absolute base a link in an
 // email resolves against.
 //
-// The request's own Host is used when it is either the SiteURL host or one of
-// Mailer.ExternalHosts — otherwise a forged Host header could plant an
-// attacker's domain into a confirmation link. Anything else falls back to
-// SiteURL.
-func (a *api) externalHost(r *http.Request) *url.URL {
-	site, err := url.Parse(a.site(r.Context()).SiteURL)
-	if err != nil || site.Host == "" {
-		site = &url.URL{Scheme: "http", Host: "localhost"}
+// It is APIExternalURL, on the request's own Host when that is one of
+// Mailer.ExternalHosts — any other could be a forged header planting an
+// attacker's domain into a confirmation link.
+func (a *api) externalHost(r *http.Request) (*url.URL, error) {
+	raw, err := a.apiURL(r.Context())
+	if err != nil {
+		return nil, err
 	}
-	host := r.Host
-	if host == "" {
-		return site
+	base, err := url.Parse(raw)
+	if err != nil {
+		return nil, err
 	}
 	scheme := "https"
 	if r.TLS == nil {
@@ -201,16 +204,13 @@ func (a *api) externalHost(r *http.Request) *url.URL {
 	if fw := r.Header.Get("X-Forwarded-Proto"); fw != "" {
 		scheme = fw
 	}
-	candidate := &url.URL{Scheme: scheme, Host: host}
-	if strings.EqualFold(host, site.Host) {
-		return candidate
-	}
 	for _, allowed := range a.cfg.Mailer.ExternalHosts {
-		if strings.EqualFold(strings.TrimSpace(allowed), host) {
-			return candidate
+		if allowed = strings.TrimSpace(allowed); allowed != "" && strings.EqualFold(allowed, r.Host) {
+			base.Scheme, base.Host = scheme, r.Host
+			break
 		}
 	}
-	return site
+	return base, nil
 }
 
 // actionLinkPath is upstream's templatemailer.getPath: the configured URL path
@@ -242,11 +242,26 @@ func encodeRedirectURL(redirectTo string) string {
 // actionLink builds the absolute link that goes into an email — upstream's
 // Mailer.GetEmailActionLink.
 func (a *api) actionLink(r *http.Request, actionType, token, linkType, redirectTo string) (string, error) {
-	p, err := actionLinkPath(a.urlPathFor(actionType), token, linkType, redirectTo)
+	p, err := actionLinkPath(a.urlPathFor(r.Context(), actionType), token, linkType, redirectTo)
 	if err != nil {
 		return "", err
 	}
-	return a.externalHost(r).ResolveReference(p).String(), nil
+	base, err := a.externalHost(r)
+	if err != nil {
+		return "", err
+	}
+	return base.ResolveReference(p).String(), nil
+}
+
+// hookSiteURL is the send_email hook's email_data.site_url: despite its name
+// the address of this API, as upstream. An instance without one gets no mail
+// with a link; a reauthentication mail has only a code, and leaves this empty.
+func (a *api) hookSiteURL(r *http.Request) string {
+	base, err := a.externalHost(r)
+	if err != nil {
+		return ""
+	}
+	return base.String()
 }
 
 // referrerFor is upstream's utilities.GetReferrer: the caller's redirect_to when
@@ -398,7 +413,7 @@ func (a *api) sendMagicLink(ctx context.Context, tx querier, r *http.Request, u 
 
 // sendReauthentication is upstream's sendReauthenticationOtp: a bare 6-digit
 // code, no link — the code is posted back as PUT /user {"nonce": ...}.
-func (a *api) sendReauthentication(ctx context.Context, tx querier, u *User) error {
+func (a *api) sendReauthentication(ctx context.Context, tx querier, r *http.Request, u *User) error {
 	if err := a.checkMailFrequency(ctx, tx, u.ID, tokenTypeReauthentication); err != nil {
 		return err
 	}
@@ -426,7 +441,7 @@ func (a *api) sendReauthentication(ctx context.Context, tx querier, u *User) err
 		Token:           otp,
 		TokenHash:       hash,
 		EmailActionType: mailReauthentication,
-		SiteURL:         a.site(ctx).SiteURL,
+		SiteURL:         a.hookSiteURL(r),
 	}
 	subject := a.subjectFor(mailReauthentication, otp)
 	text, htmlBody := renderActionMail("Your verification code",
@@ -512,21 +527,26 @@ func (a *api) sendEmailChange(ctx context.Context, tx querier, r *http.Request, 
 		return nil, nil, internalServerError("Error building email action link").withInternal(err)
 	}
 	tokNew := &mailToken{OTP: otpNew, Hash: hashNew, Link: linkNew, RedirectTo: referrer}
-	siteURL := a.site(r.Context()).SiteURL
 	textNew, htmlNew := renderActionMail("Confirm your new email address",
 		"Follow the link below to confirm "+newEmail+" as your new email address.", linkNew, otpNew)
-	dataNew := EmailData{
+	// The send_email hook hears about both mails in one call. The pairs are
+	// crossed: token_hash belongs to token_new and the new address, token_hash_new
+	// to token and the current one. That is upstream's wire format, which it
+	// documents and keeps for compatibility, so receivers already undo it.
+	hookData := EmailData{
 		Token:           otpNew,
 		TokenHash:       hashNew,
 		RedirectTo:      referrer,
-		EmailActionType: mailEmailChangeNew,
-		SiteURL:         siteURL,
+		EmailActionType: mailEmailChange,
+		SiteURL:         a.hookSiteURL(r),
+	}
+	if secure {
+		hookData.Token, hookData.TokenNew, hookData.TokenHashNew = otpCurrent, otpNew, hashCurrent
 	}
 	discard := discardToken(u.ID, "email_change_token_new", "email_change_sent_at", tokenTypeEmailChangeNew, hashNew)
 
 	var tokCurrent *mailToken
 	var textCurrent, htmlCurrent string
-	var dataCurrent EmailData
 	if hashCurrent != "" {
 		linkCurrent, err := a.actionLink(r, mailEmailChange, hashCurrent, mailEmailChange, referrer)
 		if err != nil {
@@ -535,13 +555,6 @@ func (a *api) sendEmailChange(ctx context.Context, tx querier, r *http.Request, 
 		tokCurrent = &mailToken{OTP: otpCurrent, Hash: hashCurrent, Link: linkCurrent, RedirectTo: referrer}
 		textCurrent, htmlCurrent = renderActionMail("Confirm your new email address",
 			"Follow the link below to confirm "+newEmail+" as your new email address.", linkCurrent, otpCurrent)
-		dataCurrent = EmailData{
-			Token:           otpCurrent,
-			TokenHash:       hashCurrent,
-			RedirectTo:      referrer,
-			EmailActionType: mailEmailChangeCurrent,
-			SiteURL:         siteURL,
-		}
 		discardNew := discard
 		discardCurrent := discardToken(u.ID, "email_change_token_current", "email_change_sent_at",
 			tokenTypeEmailChangeCurrent, hashCurrent)
@@ -557,24 +570,15 @@ func (a *api) sendEmailChange(ctx context.Context, tx querier, r *http.Request, 
 	// be sent both tokens are taken back.
 	if err := a.queueDelivery(ctx, tx, delivery{
 		send: func(ctx context.Context, q querier) error {
-			// send_email (external hook) owns delivery of BOTH the new-address
-			// and (when secure email change is on) the current-address
-			// confirmations.
-			handled, herr := a.sendEmailViaHook(ctx, q, u, dataNew)
-			if herr != nil {
+			// send_email (external hook) owns delivery when enabled.
+			if handled, herr := a.sendEmailViaHook(ctx, q, u, hookData); handled {
 				return herr
 			}
-			if !handled {
-				if err := a.deliver(ctx, newEmail, subject, textNew, htmlNew, "email change"); err != nil {
-					return err
-				}
+			if err := a.deliver(ctx, newEmail, subject, textNew, htmlNew, "email change"); err != nil {
+				return err
 			}
 			if tokCurrent == nil {
 				return nil
-			}
-			if handled {
-				_, herr := a.sendEmailViaHook(ctx, q, u, dataCurrent)
-				return herr
 			}
 			return a.deliver(ctx, u.Email, subject, textCurrent, htmlCurrent, "email change")
 		},
@@ -664,7 +668,7 @@ func (a *api) sendLinkMail(ctx context.Context, tx querier, r *http.Request, p s
 		TokenHash:       hash,
 		RedirectTo:      referrer,
 		EmailActionType: p.linkType,
-		SiteURL:         a.site(r.Context()).SiteURL,
+		SiteURL:         a.hookSiteURL(r),
 	}
 	subject := a.subjectFor(p.actionType, otp)
 	text, htmlBody := renderActionMail(p.headline, p.sentence, link, otp)

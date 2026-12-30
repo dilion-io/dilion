@@ -120,6 +120,10 @@ func looksLikeID(s string) bool {
 	if len(s) == 36 && strings.Count(s, "-") == 4 {
 		return true
 	}
+	// An OAuth authorization id is 32 lower-case base-32 characters.
+	if len(s) == 32 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789") == "" {
+		return true
+	}
 	// all-hex or all-digit or prefixed opaque id
 	hexish := true
 	for _, r := range s {

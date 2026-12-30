@@ -139,6 +139,7 @@ services:
       DILION_DEV_NO_ADMIN_MFA: "1"
       # ---- twins of the GOTRUE_* config above ----
       DILION_AUTH_SITE_URL: *site_url
+      DILION_AUTH_API_EXTERNAL_URL: "http://localhost:8787/auth/v1"
       DILION_AUTH_JWT_EXP: *jwt_exp
       DILION_AUTH_JWT_AUD: *jwt_aud
       DILION_AUTH_JWT_ADMIN_ROLES: *admin_roles

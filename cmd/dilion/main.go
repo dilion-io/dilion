@@ -9,6 +9,9 @@
 //	DILION_JWT_SECRET     HS256 secret for the /auth/v1 surface
 //	DILION_MASTER_KEY     base64-encoded 32-byte KEK for the built-in KMS
 //	DILION_ADDR           listen address (default :8787)
+//	DILION_AUTH_SITE_URL  the application users are sent back to
+//	DILION_AUTH_API_EXTERNAL_URL  public address of /auth/v1, that path included;
+//	                      required along with DILION_AUTH_SITE_URL
 //	DILION_METRICS_ADDR   Prometheus /metrics listener, e.g. :9090 (default off)
 //	DILION_POLICY_FILE    optional compliance policy YAML (merged onto built-ins)
 //	DILION_PII_FIELDS_FILE   optional PII vault field definitions YAML

@@ -103,8 +103,8 @@ func (a *api) buildCodeProvider(ctx context.Context, name string, spec *ports.OI
 	if !ok {
 		return nil, errors.New("code-defined provider: unexpected runtime provider")
 	}
-	// An explicit redirect URI is set now, and survives setRedirectURI, which
-	// only fills an empty one.
+	// An explicit redirect URI is set now, and survives applyRequestRedirectURI,
+	// which only fills an empty one.
 	rt.oauth.RedirectURL = strings.TrimSpace(spec.RedirectURI)
 	rt.linkBySubject = spec.LinkBySubject
 	rt.trusted = true

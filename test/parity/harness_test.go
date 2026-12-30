@@ -8,6 +8,7 @@
 //
 //	PARITY_DILION_URL=http://localhost:8787/auth/v1 \
 //	PARITY_GOTRUE_URL=http://localhost:9999 \
+//	PARITY_FLAGS=0 \
 //	PARITY_JWT_SECRET=parity-super-secret-shared-jwt-key-0123456789 \
 //	go test -tags parity ./test/parity/ -run TestParity -v
 //
@@ -26,8 +27,7 @@
 //  5. records which OpenAPI operation the scenario exercised.
 //
 // A coverage report (covered / uncovered of the 75 curated ops) is emitted at
-// the end so gaps are visible, and a TODO table lists the remaining ops with
-// enough structure that filling them in is mechanical.
+// the end so gaps are visible.
 package parity
 
 import (
@@ -36,9 +36,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +57,36 @@ type harnessEnv struct {
 	devs      []Deviation
 	contract  *Contract
 	http      *http.Client
+	level     profileLevel
+	// fakes is set only in the counterparts profile.
+	fakes *counterparts
 }
+
+// profileLevel is PARITY_FLAGS: each level brings up everything the one below
+// it does.
+type profileLevel int
+
+const (
+	levelDefault      profileLevel = 0
+	levelFlagged      profileLevel = 1 // compose.parity.flags.yml
+	levelCounterparts profileLevel = 2 // + compose.parity.counterparts.yml
+)
+
+func (l profileLevel) String() string {
+	switch l {
+	case levelDefault:
+		return "default (flags off)"
+	case levelFlagged:
+		return "flagged (PARITY_FLAGS=1)"
+	case levelCounterparts:
+		return "counterparts (PARITY_FLAGS=2)"
+	}
+	return fmt.Sprintf("unknown (PARITY_FLAGS=%d)", int(l))
+}
+
+// runID makes addresses, entity ids and provider account ids unique per run, so
+// a stack can be tested twice without being recreated.
+var runID = strconv.FormatInt(time.Now().UnixNano(), 36)
 
 func loadEnv(t *testing.T) *harnessEnv {
 	t.Helper()
@@ -77,6 +108,12 @@ func loadEnv(t *testing.T) *harnessEnv {
 		t.Fatalf("load deviations: %v", err)
 	}
 	e.devs = devs
+
+	level, err := strconv.Atoi(envOr("PARITY_FLAGS", "0"))
+	if err != nil || level < int(levelDefault) || level > int(levelCounterparts) {
+		t.Fatalf("PARITY_FLAGS = %q, want 0, 1 or 2", os.Getenv("PARITY_FLAGS"))
+	}
+	e.level = profileLevel(level)
 
 	oapiPath := envOr("PARITY_OPENAPI", relToThisFile("../../web/openapi-auth.yaml"))
 	c, err := LoadContract(oapiPath)
@@ -142,16 +179,21 @@ func (e *harnessEnv) bootstrap(t *testing.T, base string, fixtures []fixtureUser
 	t.Helper()
 	out := map[string]*serverCreds{}
 	for _, f := range fixtures {
-		if _, _, _, err := e.do(base, "POST", "/signup", "", nil,
-			fmt.Sprintf(`{"email":%q,"password":%q}`, f.email, f.password)); err != nil {
+		// A signup alone is a usable account only while mail is autoconfirmed.
+		path, token, body := "/signup", "", fmt.Sprintf(`{"email":%q,"password":%q}`, f.email, f.password)
+		if e.level >= levelCounterparts {
+			path, token = "/admin/users", e.mintServiceRole(t)
+			body = fmt.Sprintf(`{"email":%q,"password":%q,"email_confirm":true}`, f.email, f.password)
+		}
+		if _, _, _, err := e.do(base, "POST", path, token, jsonHdr(), body); err != nil {
 			t.Fatalf("bootstrap %s signup on %s: %v", f.name, base, err)
 		}
-		status, _, body, err := e.do(base, "POST", "/token?grant_type=password", "", nil,
+		status, _, respBody, err := e.do(base, "POST", "/token?grant_type=password", "", nil,
 			fmt.Sprintf(`{"email":%q,"password":%q}`, f.email, f.password))
 		if err != nil || status != 200 {
-			t.Fatalf("bootstrap %s token on %s: status=%d err=%v body=%s", f.name, base, status, err, body)
+			t.Fatalf("bootstrap %s token on %s: status=%d err=%v body=%s", f.name, base, status, err, respBody)
 		}
-		v := NormalizeJSONRaw(body)
+		v := NormalizeJSONRaw(respBody)
 		out[f.name] = &serverCreds{
 			email:        f.email,
 			password:     f.password,
@@ -207,9 +249,7 @@ type scenario struct {
 	// wantStatus, when non-zero, additionally asserts BOTH servers returned it
 	// (a guard that the scenario actually exercised the path it claims to).
 	wantStatus int
-	// profile gates a scenario on the feature-flag twin: "" runs always, "off"
-	// only when the flagged surfaces are DISABLED (the default stack), "on" only
-	// when PARITY_FLAGS=1 brings the flagged twin up on both servers.
+	// profile gates a scenario on the running stack; see profileMatches.
 	profile string
 }
 
@@ -304,15 +344,13 @@ func scenarios() []scenario {
 
 		// ---- External OAuth start: an unconfigured provider must be REFUSED
 		// identically (no client id/secret on either) — 400 validation_failed. ----
-		{name: "external-authorize-github", method: "GET", path: "/authorize?provider=github", compare: compareFull, wantStatus: 400},
+		{name: "external-authorize-unconfigured", method: "GET", path: "/authorize?provider=gitlab", compare: compareFull, wantStatus: 400},
 
 		// ---- SAML/SSO on the DEFAULT (flags-off) stack: both must report the
 		// feature disabled identically. The flags-on twin exercises the live paths. ----
 		{name: "sso-disabled", method: "POST", path: "/sso", headers: jsonHdr(), body: `{"domain":"parity.example.com"}`, compare: compareFull, wantStatus: 404, profile: "off"},
-		// SAML stays disabled in BOTH the default and the flagged twin (the flags
-		// overlay does not supply SAML key material), so the disabled-metadata shape
-		// is comparable under either profile — hence profile "" (always run).
-		{name: "saml-metadata-disabled", method: "GET", path: "/sso/saml/metadata", compare: compareFull, wantStatus: 404},
+		// Only the counterparts overlay supplies SAML key material.
+		{name: "saml-metadata-disabled", method: "GET", path: "/sso/saml/metadata", compare: compareFull, wantStatus: 404, profile: "no-counterparts"},
 
 		// ============================================================================
 		// FLAGGED surfaces (PARITY_FLAGS=1 brings the twin up on BOTH servers).
@@ -329,8 +367,7 @@ func scenarios() []scenario {
 		// token with no client credentials → RFC 6749 / gotrue error on both.
 		{name: "oauth-token-noclient", method: "POST", path: "/oauth/token", headers: jsonHdr(), body: `{"grant_type":"authorization_code","code":"nope"}`, compare: compareFull, profile: "on"},
 
-		// ---- Passkeys / WebAuthn (options endpoints; a full ceremony needs a
-		// software authenticator — see README) ----
+		// ---- Passkeys / WebAuthn options (the ceremony is a flow) ----
 		{name: "passkey-list", method: "GET", path: "/passkeys", cred: "userA", compare: compareFull, wantStatus: 200, profile: "on"},
 		{name: "passkey-registration-options", method: "POST", path: "/passkeys/registration/options", cred: "userA", headers: jsonHdr(), body: `{}`, compare: compareFull, wantStatus: 200, profile: "on"},
 		{name: "passkey-authentication-options", method: "POST", path: "/passkeys/authentication/options", headers: jsonHdr(), body: `{}`, compare: compareFull, wantStatus: 200, profile: "on"},
@@ -343,7 +380,7 @@ func scenarios() []scenario {
 
 		// ---- Manual identity linking (SECURITY_MANUAL_LINKING_ENABLED on both) ----
 		// Link start for an unconfigured external provider is refused identically.
-		{name: "link-identity-github", method: "GET", path: "/user/identities/authorize?provider=github", cred: "userA", compare: compareFull, wantStatus: 400, profile: "on"},
+		{name: "link-identity-unconfigured", method: "GET", path: "/user/identities/authorize?provider=gitlab", cred: "userA", compare: compareFull, wantStatus: 400, profile: "on"},
 		// Unlinking the sole (email) identity is refused identically — a bogus id
 		// still trips the "must keep ≥1 identity" guard on both before any lookup.
 		{name: "unlink-identity-guard", method: "DELETE", path: "/user/identities/00000000-0000-0000-0000-000000000001", cred: "userA", compare: compareFull, wantStatus: 422, profile: "on"},
@@ -355,9 +392,10 @@ func scenarios() []scenario {
 func TestParity(t *testing.T) {
 	e := loadEnv(t)
 
-	flagsOn := os.Getenv("PARITY_FLAGS") == "1"
-	t.Logf("parity profile: PARITY_FLAGS=%q (flagged surfaces %s)", os.Getenv("PARITY_FLAGS"),
-		map[bool]string{true: "ENABLED on both", false: "disabled (default stack)"}[flagsOn])
+	t.Logf("parity profile: %s", e.level)
+	if e.level >= levelCounterparts {
+		e.fakes = startCounterparts(t)
+	}
 
 	hit := map[string]bool{}
 	operationResults := map[string]OperationResult{}
@@ -373,7 +411,7 @@ func TestParity(t *testing.T) {
 				Known:      knownCount,
 				Fail:       failCount,
 				Operations: operationResults,
-				Profile:    map[bool]string{true: "flagged (PARITY_FLAGS=1)", false: "default (flags off)"}[flagsOn],
+				Profile:    e.level.String(),
 				Failed:     t.Failed(),
 			}
 			if e.contract != nil {
@@ -392,7 +430,7 @@ func TestParity(t *testing.T) {
 
 	for _, sc := range scenarios() {
 		sc := sc
-		if !profileMatches(sc.profile, flagsOn) {
+		if !profileMatches(sc.profile, e.level) {
 			continue
 		}
 		t.Run(sc.name, func(t *testing.T) {
@@ -424,11 +462,9 @@ func TestParity(t *testing.T) {
 				}
 			}
 
-			diffs := e.diff(sc, dStatus, uStatus, dHdr, uHdr, dBody, uBody)
+			diffs := e.diff(sc.compare, dStatus, uStatus, dHdr, uHdr, dBody, uBody)
 			compared = true
-			// Error redirects (for example expired verify links) also use 3xx.
-			// Until redirect outcome is validated, only 2xx is positive evidence.
-			positive = dStatus >= 200 && dStatus < 300 && uStatus >= 200 && uStatus < 300
+			positive = succeeded(dStatus, dHdr) && succeeded(uStatus, uHdr)
 
 			for _, d := range diffs {
 				if dev := Match(e.devs, op, d); dev != nil {
@@ -453,8 +489,8 @@ func TestParity(t *testing.T) {
 	}
 
 	// ---- multi-step flows (admin lifecycle, MFA/TOTP, OTP-consuming email) ----
-	for _, f := range flows() {
-		if !profileMatches(f.profile, flagsOn) {
+	for _, f := range flows(t) {
+		if !profileMatches(f.profile, e.level) {
 			continue
 		}
 		k, fl := e.runFlow(t, f, dilionCreds, gotrueCreds, serviceRole, hit, operationResults)
@@ -467,18 +503,38 @@ func TestParity(t *testing.T) {
 }
 
 // profileMatches reports whether a scenario/flow tagged with the given profile
-// ("" any, "off" flags-disabled only, "on" flags-enabled only) runs under the
-// current flag state.
-func profileMatches(profile string, flagsOn bool) bool {
+// runs at this level. "" always runs, "off" and "on" are the flagged surfaces
+// disabled and enabled, "counterparts" needs the faked OAuth provider, mailbox
+// and SAML key, "on-autoconfirm" needs the flags but not the mailbox that turns
+// autoconfirmation off, and "no-counterparts" asserts what a stack without them answers.
+func profileMatches(profile string, level profileLevel) bool {
 	switch profile {
-	case "", "any":
-		return true
 	case "off":
-		return !flagsOn
+		return level == levelDefault
 	case "on":
-		return flagsOn
+		return level >= levelFlagged
+	case "on-autoconfirm":
+		return level == levelFlagged
+	case "counterparts":
+		return level >= levelCounterparts
+	case "no-counterparts":
+		return level < levelCounterparts
 	}
 	return true
+}
+
+// succeeded reports whether a response is evidence that the operation works: a
+// 2xx, or a redirect that reports no error (an expired verify link is a 3xx too).
+func succeeded(status int, hdr http.Header) bool {
+	if status < 300 {
+		return status >= 200
+	}
+	loc, err := url.Parse(hdr.Get("Location"))
+	if status >= 400 || err != nil || loc.String() == "" {
+		return false
+	}
+	fragment, _ := url.ParseQuery(loc.Fragment)
+	return !loc.Query().Has("error") && !fragment.Has("error")
 }
 
 // exec issues one scenario request against base and returns status/headers/body.
@@ -536,23 +592,25 @@ func (e *harnessEnv) do(base, method, path, token string, headers map[string]str
 	return resp.StatusCode, resp.Header, respBody, nil
 }
 
-// diff builds the full diff set for a scenario according to its compare mode.
-func (e *harnessEnv) diff(sc scenario, dStatus, uStatus int, dHdr, uHdr http.Header, dBody, uBody []byte) []Diff {
+// diff builds the full diff set of two responses according to the compare mode.
+func (e *harnessEnv) diff(compare bodyCompare, dStatus, uStatus int, dHdr, uHdr http.Header, dBody, uBody []byte) []Diff {
 	var diffs []Diff
 	if dStatus != uStatus {
 		diffs = append(diffs, Diff{Kind: "status", Path: "status", Dilion: dStatus, Upstream: uStatus})
 	}
 	diffs = append(diffs, DiffHeaders(dHdr, uHdr)...)
 
-	switch sc.compare {
+	switch compare {
 	case compareNone:
 		// status + headers only
 	case compareRedirect:
-		diffs = append(diffs, DiffRedirect(dHdr.Get("Location"), uHdr.Get("Location"))...)
+		diffs = append(diffs, DiffRedirect("Location", e.ownURL(dHdr.Get("Location")), e.ownURL(uHdr.Get("Location")))...)
 	case compareTopKeys:
 		diffs = append(diffs, diffTopKeys(dBody, uBody)...)
 	case compareFull:
-		diffs = append(diffs, DiffJSON("", NormalizeJSON(dBody), NormalizeJSON(uBody))...)
+		d, u := NormalizeJSON([]byte(e.ownURL(string(dBody)))), NormalizeJSON([]byte(e.ownURL(string(uBody))))
+		diffs = append(diffs, e.diffURLFields(d, u)...)
+		diffs = append(diffs, DiffJSON("", d, u)...)
 		// When both bodies carry an access token, additionally assert the stable
 		// JWT claims match (they were scrubbed out of the body diff above).
 		if dt, ut := rawField(dBody, "access_token"), rawField(uBody, "access_token"); dt != "" && ut != "" {
@@ -560,6 +618,38 @@ func (e *harnessEnv) diff(sc scenario, dStatus, uStatus int, dHdr, uHdr http.Hea
 		}
 	}
 	return diffs
+}
+
+// ownURL replaces a server's own base URL inside a body or a redirect target
+// (the redirect_uri it hands to an OAuth provider), the one part that has to
+// differ. Both servers are told that URL as API_EXTERNAL_URL.
+func (e *harnessEnv) ownURL(s string) string {
+	for _, base := range []string{e.dilionURL, e.gotrueURL} {
+		s = strings.ReplaceAll(s, base, "server")
+		s = strings.ReplaceAll(s, url.QueryEscape(base), "server")
+	}
+	return s
+}
+
+// diffURLFields compares the links some endpoints return in the body
+// as redirects, and drops them from the structural comparison that follows.
+func (e *harnessEnv) diffURLFields(dilion, upstream any) []Diff {
+	d, dok := dilion.(map[string]any)
+	u, uok := upstream.(map[string]any)
+	if !dok || !uok {
+		return nil
+	}
+	var out []Diff
+	for _, key := range []string{"url", "redirect_url", "action_link"} {
+		dv, dok := d[key].(string)
+		uv, uok := u[key].(string)
+		if dok && uok {
+			out = append(out, DiffRedirect(key, e.ownURL(dv), e.ownURL(uv))...)
+			delete(d, key)
+			delete(u, key)
+		}
+	}
+	return out
 }
 
 // diffTopKeys compares only the set of top-level object keys (used where the
@@ -574,7 +664,7 @@ func diffTopKeys(dBody, uBody []byte) []Diff {
 	return out
 }
 
-// ---- coverage report + TODO scaffold ---------------------------------------
+// ---- coverage report ---------------------------------------------------------
 
 func reportCoverage(t *testing.T, c *Contract, hit map[string]bool) {
 	rep := c.Coverage(hit)
@@ -584,46 +674,11 @@ func reportCoverage(t *testing.T, c *Contract, hit map[string]bool) {
 	}
 	t.Logf("=== COVERAGE: %d/%d operations exercised (%.1f%%) ===", len(rep.Covered), rep.Total, pct)
 	t.Logf("covered: %s", strings.Join(rep.Covered, ", "))
-	t.Logf("--- %d uncovered operations (fill these in; see the TODO table below) ---", len(rep.Uncovered))
+	t.Logf("--- %d uncovered operations (README.md says why) ---", len(rep.Uncovered))
 	for _, id := range rep.Uncovered {
-		t.Logf("  TODO scenario for op: %s", id)
+		t.Logf("  uncovered: %s", id)
 	}
 }
-
-// TODOScaffold documents the operations STILL uncovered after this expansion and
-// the concrete blocker each hits in a no-inbox / no-external-IdP / no-SMS /
-// no-software-authenticator environment. The covered ops (default profile: 36;
-// PARITY_FLAGS=1 flagged profile: 51 — the flagged run is the superset) are
-// exercised by scenarios() and flows(); reportCoverage prints the live
-// covered/uncovered split each run. Most of those below need a capability
-// this harness deliberately does not fake:
-//
-//	authPasskeyRegistrationVerify / authPasskeyAuthenticationVerify /
-//	authPasskeyUpdate / authPasskeyDelete / authAdminPasskeyList /
-//	authAdminPasskeyDelete  - the /passkeys OPTIONS endpoints are covered, but the
-//	  verify/update/delete + admin passkey surface need a real (or ported test)
-//	  software WebAuthn authenticator to sign the ceremony / enrol a credential.
-//	authOAuthAuthorizePost  - upstream v2.201.0 has no POST /oauth/authorize route
-//	  (returns 405); Dilion implements it, so there is nothing to differentially
-//	  test (a Dilion-only capability, not a parity gap).
-//	authOAuthGetAuthorization / authOAuthConsent / authListOAuthGrants /
-//	authRevokeOAuthGrant  - need a live authorize->consent flow: a browser session
-//	  cookie / logged-in principal to reach the consent screen and record a grant,
-//	  then read/revoke it (the authorize step 302s to the consent UI).
-//	authExternalCallbackGet / authExternalCallbackPost  - need a stubbed external
-//	  OAuth provider returning a signed state+code to /callback.
-//	authAdminCreateSSOProvider / authAdminGetSSOProvider /
-//	authAdminUpdateSSOProvider / authAdminDeleteSSOProvider  - need VALID SAML IdP
-//	  metadata; a malformed doc diverges (Dilion 400 vs upstream 500), so these
-//	  need a real metadata fixture (e.g. the crewjam test IdP). List IS covered.
-//	authSamlAcs / authSamlProviderAcs  - need a signed SAML assertion posted to the
-//	  ACS URL; authSamlProviderMetadata needs a registered provider.
-//	authAdminListHooks / authAdminGetHook / authAdminPutHook /
-//	authAdminDeleteHook  - Dilion-only; upstream configures hooks by environment.
-//
-// See internal/auth/*.go for each handler; deviations.yaml carries the intentional
-// differences the covered ops surface.
-const TODOScaffold = "see the table in the doc comment above"
 
 // ---- small helpers ---------------------------------------------------------
 
