@@ -608,7 +608,7 @@ func (e *harnessEnv) diff(compare bodyCompare, dStatus, uStatus int, dHdr, uHdr 
 	case compareTopKeys:
 		diffs = append(diffs, diffTopKeys(dBody, uBody)...)
 	case compareFull:
-		d, u := NormalizeJSON(dBody), NormalizeJSON(uBody)
+		d, u := NormalizeJSON([]byte(e.ownURL(string(dBody)))), NormalizeJSON([]byte(e.ownURL(string(uBody))))
 		diffs = append(diffs, e.diffURLFields(d, u)...)
 		diffs = append(diffs, DiffJSON("", d, u)...)
 		// When both bodies carry an access token, additionally assert the stable
@@ -620,16 +620,18 @@ func (e *harnessEnv) diff(compare bodyCompare, dStatus, uStatus int, dHdr, uHdr 
 	return diffs
 }
 
-// ownURL replaces a server's own base URL inside a redirect target (the
-// redirect_uri it hands to an OAuth provider), the one part that has to differ.
-func (e *harnessEnv) ownURL(location string) string {
+// ownURL replaces a server's own base URL inside a body or a redirect target
+// (the redirect_uri it hands to an OAuth provider), the one part that has to
+// differ. Both servers are told that URL as API_EXTERNAL_URL.
+func (e *harnessEnv) ownURL(s string) string {
 	for _, base := range []string{e.dilionURL, e.gotrueURL} {
-		location = strings.ReplaceAll(location, url.QueryEscape(base), "server")
+		s = strings.ReplaceAll(s, base, "server")
+		s = strings.ReplaceAll(s, url.QueryEscape(base), "server")
 	}
-	return location
+	return s
 }
 
-// diffURLFields compares the redirect targets some endpoints return in the body
+// diffURLFields compares the links some endpoints return in the body
 // as redirects, and drops them from the structural comparison that follows.
 func (e *harnessEnv) diffURLFields(dilion, upstream any) []Diff {
 	d, dok := dilion.(map[string]any)
@@ -638,7 +640,7 @@ func (e *harnessEnv) diffURLFields(dilion, upstream any) []Diff {
 		return nil
 	}
 	var out []Diff
-	for _, key := range []string{"url", "redirect_url"} {
+	for _, key := range []string{"url", "redirect_url", "action_link"} {
 		dv, dok := d[key].(string)
 		uv, uok := u[key].(string)
 		if dok && uok {

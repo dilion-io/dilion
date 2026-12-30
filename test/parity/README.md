@@ -15,9 +15,9 @@ is downgraded from **FAIL** to **KNOWN**; anything else fails the test.
 >
 > | profile | how it runs | ops exercised | result |
 > | --- | --- | --- | --- |
-> | **default** (`PARITY_FLAGS=0`) | `compose.parity.yml` | **36 / 75 (48.0%)** | PASS · 68 KNOWN |
-> | **flagged** (`PARITY_FLAGS=1`) | `+ compose.parity.flags.yml` | **61 / 75 (81.3%)** | PASS · 100 KNOWN |
-> | **counterparts** (`PARITY_FLAGS=2`) | `+ compose.parity.counterparts.yml` | **70 / 75 (93.3%)** | PASS · 428 KNOWN |
+> | **default** (`PARITY_FLAGS=0`) | `compose.parity.yml` | **36 / 75 (48.0%)** | PASS · 66 KNOWN |
+> | **flagged** (`PARITY_FLAGS=1`) | `+ compose.parity.flags.yml` | **61 / 75 (81.3%)** | PASS · 98 KNOWN |
+> | **counterparts** (`PARITY_FLAGS=2`) | `+ compose.parity.counterparts.yml` | **70 / 75 (93.3%)** | PASS · 406 KNOWN |
 >
 > The remaining five have no upstream counterpart to compare with. Most KNOWN
 > entries of the last profile are the same few differences in the `send_email`
@@ -177,7 +177,7 @@ DILION_DSN="postgres://parity:parity@localhost:55433/dilion_parity" \
 DILION_ADDR=":8787" \
 DILION_JWT_SECRET=<shared-secret> DILION_AUTH_JWT_SECRET=<shared-secret> \
 DILION_MASTER_KEY="$(head -c32 /dev/zero | base64)" DILION_DEV_NO_ADMIN_MFA=1 \
-DILION_AUTH_SITE_URL=http://localhost:3000 \
+DILION_AUTH_SITE_URL=http://localhost:3000 DILION_AUTH_API_EXTERNAL_URL=http://localhost:8787/auth/v1 \
 DILION_AUTH_MAILER_AUTOCONFIRM=true DILION_AUTH_EXTERNAL_EMAIL_ENABLED=true \
 /tmp/dilion
 ```
@@ -195,6 +195,7 @@ prefix". These are the pairs the harness sets identically:
 | --- | --- | --- | --- |
 | HS256 secret (signer) | `DILION_JWT_SECRET` **and** `DILION_AUTH_JWT_SECRET` | `GOTRUE_JWT_SECRET` | shared 40+ char secret |
 | Site URL | `DILION_AUTH_SITE_URL` | `GOTRUE_SITE_URL` | `http://localhost:3000` |
+| API's own URL | `DILION_AUTH_API_EXTERNAL_URL` | `API_EXTERNAL_URL` | each server's `PARITY_*_URL`; compared as one value |
 | Access-token TTL | `DILION_AUTH_JWT_EXP` | `GOTRUE_JWT_EXP` | `3600` |
 | Default audience | `DILION_AUTH_JWT_AUD` | `GOTRUE_JWT_AUD` | `authenticated` |
 | Admin roles | `DILION_AUTH_JWT_ADMIN_ROLES` | `GOTRUE_JWT_ADMIN_ROLES` | `service_role,supabase_admin` |
@@ -215,9 +216,7 @@ prefix". These are the pairs the harness sets identically:
 | DSN tail | *(none)* | **`?search_path=auth`** (required) |
 | migrations | self-migrates on boot | separate `gotrue migrate` step |
 
-**GoTrue-only boot vars with no Dilion twin:** `API_EXTERNAL_URL`
-(Dilion has no external-URL concept — it roots URLs at `SITE_URL + /auth/v1`;
-this is the source of several deviations), `GOTRUE_API_HOST`, `PORT`.
+**GoTrue-only boot vars with no Dilion twin:** `GOTRUE_API_HOST`, `PORT`.
 **Dilion-only:** `DILION_MASTER_KEY` (built-in KMS), `DILION_DEV_NO_ADMIN_MFA`.
 
 ### Enabling the feature-flagged surfaces on BOTH
@@ -262,9 +261,7 @@ turns autoconfirmation off. `make parity PARITY_FLAGS=2` does all of it.
 MFA/TOTP is ON by default on both, so the full enrol→challenge→verify→aal2 chain
 runs in the **default** profile (no overlay needed). For passkeys/SAML/OAuth-server
 you must supply the matching key material to BOTH, or the surfaces answer
-different setup errors — the overlays do. For SAML, upstream is also given
-Dilion's SP base URL (`GOTRUE_SAML_EXTERNAL_URL`), so the metadata documents are
-compared byte for byte.
+different setup errors — the overlays do.
 
 ---
 
@@ -296,7 +293,7 @@ Entries are harvested from the authoritative in-code notes (grep
 `Deviation|DILION-ONLY|DILION DEVIATION` across `internal/auth/*.go`) plus
 differences **observed empirically** during bring-up (e.g. `user_metadata` is not
 mirrored by Dilion; upstream's `/settings` reports `saml_private_key_next_configured:true`).
-Current catalogue: **56 entries.** An entry whose reason starts with "A gap" is
+Current catalogue: **53 entries.** An entry whose reason starts with "A gap" is
 one to fix rather than a choice.
 
 Config-neutralisable differences (autoconfirm default, refresh reuse interval,

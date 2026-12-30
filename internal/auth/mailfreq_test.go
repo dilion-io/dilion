@@ -16,7 +16,7 @@ func TestMailerURLPathDefaults(t *testing.T) {
 		mailInvite, mailSignup, mailRecovery, mailMagicLink,
 		mailEmailChange, mailEmailChangeCurrent, mailEmailChangeNew,
 	} {
-		if got := a.urlPathFor(actionType); got != DefaultMailerURLPath {
+		if got := a.urlPathFor(t.Context(), actionType); got != DefaultMailerURLPath {
 			t.Errorf("urlPathFor(%q) = %q, want %q", actionType, got, DefaultMailerURLPath)
 		}
 	}
@@ -29,7 +29,7 @@ func TestMailerURLPathDefaults(t *testing.T) {
 	cfg := testConfig()
 	cfg.Mailer.URLPaths.Confirmation = "/verify"
 	custom := newSecurityTestAPI(t, cfg)
-	if got := custom.urlPathFor(mailSignup); got != "/verify" {
+	if got := custom.urlPathFor(t.Context(), mailSignup); got != "/verify" {
 		t.Errorf("configured URL path = %q, want /verify", got)
 	}
 }
@@ -44,8 +44,8 @@ func TestMailerURLPathEnvOverride(t *testing.T) {
 	if cfg.Mailer.URLPaths.Confirmation != "/verify" {
 		t.Errorf("confirmation path = %q, want the env override /verify", cfg.Mailer.URLPaths.Confirmation)
 	}
-	if cfg.Mailer.URLPaths.Recovery != DefaultMailerURLPath {
-		t.Errorf("recovery path = %q, want the default %q", cfg.Mailer.URLPaths.Recovery, DefaultMailerURLPath)
+	if got := newSecurityTestAPI(t, cfg).urlPathFor(t.Context(), mailRecovery); got != DefaultMailerURLPath {
+		t.Errorf("recovery path = %q, want the default %q", got, DefaultMailerURLPath)
 	}
 }
 

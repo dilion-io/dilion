@@ -1,14 +1,19 @@
 package auth
 
-// Per-instance site settings: SiteURL and URIAllowList.
+// Per-instance site settings: SiteURL, URIAllowList and APIExternalURL.
 //
-// Config is one value shared by every instance a mount serves. The two fields
-// that name an instance's application — where its users are sent back to, and
-// which other addresses may be — cannot be shared by a platform that serves
-// one workspace per instance, so Deps.Settings (ports.AuthSettingsSource)
-// supplies them per instance. siteMiddleware resolves them once per request
-// and every read goes through a.site(ctx), which returns Config with those two
-// fields replaced — or Config itself when the instance has none.
+// Config is one value shared by every instance a mount serves. The fields that
+// name an instance's addresses — where its users are sent back to, which other
+// addresses may be, and where its own API answers — cannot be shared by a
+// platform that serves one workspace per instance, so Deps.Settings
+// (ports.AuthSettingsSource) supplies them per instance. siteMiddleware
+// resolves them once per request and every read goes through a.site(ctx), which
+// returns Config with those fields replaced — or Config itself when the instance
+// has none.
+//
+// The server's APIExternalURL is never handed down to another instance. The
+// embedder tells instances apart by request, usually by host, so a callback or an
+// email link on the server's one address would reach the wrong database.
 
 import (
 	"context"
@@ -16,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/dilion-io/dilion/ports"
 )
@@ -47,34 +53,47 @@ func (a *api) siteMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// site is the configuration whose SiteURL and URIAllowList apply to the
-// request's instance. Only those two fields differ from a.cfg.
+// site is the configuration whose SiteURL, URIAllowList and APIExternalURL
+// apply to the request's instance. Only those fields differ from a.cfg.
 func (a *api) site(ctx context.Context) *Config {
 	if cfg, ok := ctx.Value(siteCtxKey{}).(*Config); ok {
 		return cfg
 	}
-	return a.cfg
+	return a.serverSite(ports.InstanceFromContext(ctx))
+}
+
+// serverSite is what an instance gets from the server's own configuration.
+func (a *api) serverSite(instanceID string) *Config {
+	if a.cfg.APIExternalURL == "" || instanceID == ports.DefaultInstanceID {
+		return a.cfg
+	}
+	out := *a.cfg
+	out.APIExternalURL = ""
+	return &out
 }
 
 func (a *api) resolveSite(ctx context.Context) (*Config, error) {
 	instanceID := ports.InstanceFromContext(ctx)
 	s, err := a.siteSource(ctx, instanceID)
-	if err != nil || s == nil {
-		return a.cfg, err
+	if err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return a.serverSite(instanceID), nil
 	}
 	if v, ok := a.siteCache.Load(instanceID); ok {
 		e := v.(siteEntry)
-		if e.settings.SiteURL == s.SiteURL && slices.Equal(e.settings.URIAllowList, s.URIAllowList) &&
+		if e.settings.SiteURL == s.SiteURL && e.settings.APIExternalURL == s.APIExternalURL && slices.Equal(e.settings.URIAllowList, s.URIAllowList) &&
 			(e.settings.URIAllowList == nil) == (s.URIAllowList == nil) {
 			return e.cfg, nil
 		}
 	}
-	cfg, err := a.cfg.withSite(*s)
+	cfg, err := a.serverSite(instanceID).withSite(*s)
 	if err != nil {
 		return nil, fmt.Errorf("instance %q: %w", instanceID, err)
 	}
 	a.siteCache.Store(instanceID, siteEntry{
-		settings: ports.AuthSettings{SiteURL: s.SiteURL, URIAllowList: slices.Clone(s.URIAllowList)},
+		settings: ports.AuthSettings{SiteURL: s.SiteURL, URIAllowList: slices.Clone(s.URIAllowList), APIExternalURL: s.APIExternalURL},
 		cfg:      cfg,
 	})
 	return cfg, nil
@@ -91,6 +110,12 @@ func (c *Config) withSite(s ports.AuthSettings) (*Config, error) {
 		}
 		out.SiteURL = s.SiteURL
 	}
+	if s.APIExternalURL != "" {
+		var err error
+		if out.APIExternalURL, err = parseAPIExternalURL(s.APIExternalURL); err != nil {
+			return nil, err
+		}
+	}
 	if s.URIAllowList != nil {
 		out.URIAllowList = slices.Clone(s.URIAllowList)
 		// compile appends to allowGlobs[:0]; left shared, it would overwrite
@@ -101,4 +126,32 @@ func (c *Config) withSite(s ports.AuthSettings) (*Config, error) {
 		}
 	}
 	return &out, nil
+}
+
+// parseAPIExternalURL checks an APIExternalURL and drops its trailing slash:
+// paths are appended to it, by this server and by send_email hook receivers.
+func parseAPIExternalURL(raw string) (string, error) {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || strings.ContainsAny(raw, "?#") {
+		return "", fmt.Errorf("auth: API_EXTERNAL_URL %q is not an absolute http(s) URL without a query", raw)
+	}
+	return raw, nil
+}
+
+// apiURL is the address this API is published at, without a trailing slash.
+func (c *Config) apiURL() string {
+	site := DefaultSiteURL
+	if c != nil {
+		if c.APIExternalURL != "" {
+			return c.APIExternalURL
+		}
+		if s := strings.TrimSpace(c.SiteURL); s != "" {
+			site = s
+		}
+	}
+	return strings.TrimRight(site, "/") + IssuerPathSuffix
 }

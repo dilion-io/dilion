@@ -27,14 +27,11 @@ package auth
 // certificate, and therefore the same fingerprint, after moving to Dilion.
 // DO NOT change them.
 //
-// # The external URL (DEVIATION, documented)
+// # The external URL
 //
-// Upstream derives the SP's EntityID / ACS / metadata URLs from
-// API_EXTERNAL_URL (or the SAML-specific override GOTRUE_SAML_EXTERNAL_URL).
-// Dilion has no separate external-API URL in Config, and the package already
-// resolves the same question the same way elsewhere: token.go builds the default
-// OIDC issuer as SiteURL + IssuerPathSuffix ("/auth/v1"), because that is where
-// dilion.go mounts this surface. samlExternalURL does exactly that, so
+// As upstream, the SP's EntityID / ACS / metadata URLs derive from
+// API_EXTERNAL_URL. Without one (upstream requires it) they derive from SITE_URL
+// + "/auth/v1", where dilion.go mounts this surface:
 //
 //	SITE_URL=https://api.example.com
 //	  EntityID / metadata: https://api.example.com/auth/v1/sso/saml/metadata
@@ -44,9 +41,8 @@ package auth
 // …/auth/v1/sso/<provider id>/saml/{metadata,acs} — and therefore its own
 // EntityID, so two connections to one IdP tenant do not collide there.
 //
-// A deployment whose /auth/v1 lives on a different host than SITE_URL must
-// front it with a reverse proxy at that path, exactly as it already must for the
-// OIDC issuer and for the mailer's action links.
+// A deployment whose /auth/v1 lives on a different host than SITE_URL sets
+// API_EXTERNAL_URL. Doing so changes the EntityID registered with every IdP.
 
 import (
 	"context"
@@ -72,25 +68,15 @@ import (
 // against it, which is what produces upstream's /sso/saml/{metadata,acs}.
 const samlSPPathSuffix = "sso/"
 
-// samlExternalURL is the absolute base this SP's URLs are built on: SiteURL +
-// "/auth/v1" (see the file comment). It never returns a trailing slash.
-func samlExternalURL(cfg *Config) string {
-	site := DefaultSiteURL
-	if cfg != nil && strings.TrimSpace(cfg.SiteURL) != "" {
-		site = strings.TrimSpace(cfg.SiteURL)
-	}
-	return strings.TrimRight(site, "/") + IssuerPathSuffix
-}
-
 // sharedSAMLScope is the scope of every provider without dedicated_scope: the
 // unscoped /sso/saml endpoints.
 const sharedSAMLScope = ""
 
-// samlSPBaseURL is samlExternalURL as a *url.URL with the "sso/" suffix, i.e.
+// samlSPBaseURL is Config.apiURL as a *url.URL with the "sso/" suffix, i.e.
 // upstream's `u.Path += "sso/"`, followed by the provider id of a dedicated
 // scope.
 func samlSPBaseURL(cfg *Config, scope string) (*url.URL, error) {
-	u, err := url.ParseRequestURI(samlExternalURL(cfg))
+	u, err := url.ParseRequestURI(cfg.apiURL())
 	if err != nil {
 		return nil, fmt.Errorf("auth: SAML external URL is not usable, check SITE_URL: %w", err)
 	}

@@ -35,6 +35,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/dilion-io/dilion/internal/auth"
 	"github.com/dilion-io/dilion/internal/privacy"
 	"github.com/dilion-io/dilion/internal/store"
 	"github.com/dilion-io/dilion/ports"
@@ -610,6 +611,135 @@ func TestAuthHookSettingIsPerInstance(t *testing.T) {
 	}
 	if rec := send("h2", http.MethodGet, "/auth/v1/admin/hooks/before_user_created", ""); !strings.Contains(rec.Body.String(), `"source":"server"`) {
 		t.Errorf("h2 view = %s, want the server setting", rec.Body.String())
+	}
+}
+
+// The mail an instance's user gets is about that instance: the user as its own
+// database has them, and links to its own API. The server's API_EXTERNAL_URL is
+// neither instance's.
+func TestAuthMailIsPerInstance(t *testing.T) {
+	type call struct {
+		Metadata struct {
+			Instance string `json:"dilion_instance_id"`
+		} `json:"metadata"`
+		User struct {
+			ID         string `json:"id"`
+			Identities []struct {
+				UserID string `json:"user_id"`
+			} `json:"identities"`
+		} `json:"user"`
+		EmailData struct {
+			Type    string `json:"email_action_type"`
+			Hash    string `json:"token_hash"`
+			HashNew string `json:"token_hash_new"`
+			SiteURL string `json:"site_url"`
+		} `json:"email_data"`
+	}
+	var (
+		mu    sync.Mutex
+		calls []call
+	)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var c call
+		if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+			t.Errorf("payload: %v", err)
+		}
+		mu.Lock()
+		calls = append(calls, c)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(receiver.Close)
+
+	cfg := auth.DefaultConfig()
+	cfg.SiteURL, cfg.APIExternalURL = "https://server.example", "https://server.example/auth/v1"
+	cfg.Mailer.Autoconfirm = false
+	cfg.Mailer.MaxFrequency = time.Millisecond
+	cfg.Hooks.SendEmail = auth.HookEndpointConfig{Enabled: true, URI: receiver.URL, Secrets: []string{"v1,whsec_MDEyMzQ1Njc4OWFiY2RlZg=="}}
+	srv, h1, h2 := twoInstanceServer(t, WithAuthConfig(cfg),
+		WithAuthSettingsSource(func(_ context.Context, id string) (*AuthSettings, error) {
+			if id == "h1" {
+				return &AuthSettings{SiteURL: "https://h1.example", APIExternalURL: "https://api.h1.example/auth/v1"}, nil
+			}
+			return &AuthSettings{SiteURL: "https://h2.example"}, nil
+		}))
+
+	// The same person in both instances, as two unrelated accounts.
+	email := "mail-" + uuid.NewString()[:8] + "@example.com"
+	t.Cleanup(func() {
+		for _, p := range []*pgxpool.Pool{h1, h2} {
+			_, _ = p.Exec(context.Background(), `delete from auth.users where email in ($1, $2)`, email, "new-"+email)
+		}
+	})
+	send := func(instance, method, path, token, body string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req.WithContext(ports.ContextWithInstance(req.Context(), instance)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %s %s = %d %s", instance, method, path, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out
+	}
+	last := func() call {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(calls) == 0 {
+			t.Fatal("no hook call")
+		}
+		c := calls[len(calls)-1]
+		calls = nil
+		return c
+	}
+
+	users := map[string]string{}
+	for _, tc := range []struct {
+		instance, site string
+		db             *pgxpool.Pool
+	}{
+		{"h1", "https://api.h1.example/auth/v1", h1},
+		{"h2", "https://h2.example", h2}, // no API address of its own: site_url as without the setting
+	} {
+		check := func(c call, action string) {
+			t.Helper()
+			var id string
+			if err := tc.db.QueryRow(context.Background(), `select id::text from auth.users where email = $1`, email).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			users[tc.instance] = id
+			if c.Metadata.Instance != tc.instance || c.EmailData.Type != action || c.EmailData.SiteURL != tc.site {
+				t.Errorf("%s: instance %q, type %q, site_url %q; want %s and %s", tc.instance, c.Metadata.Instance, c.EmailData.Type, c.EmailData.SiteURL, action, tc.site)
+			}
+			if c.User.ID != id || len(c.User.Identities) != 1 || c.User.Identities[0].UserID != id {
+				t.Errorf("%s %s: user = %+v, want %s with its identity", tc.instance, action, c.User, id)
+			}
+		}
+		send(tc.instance, http.MethodPost, "/auth/v1/signup", "", `{"email":"`+email+`","password":"correct-horse-battery"}`)
+		c := last()
+		check(c, "signup")
+		session := send(tc.instance, http.MethodPost, "/auth/v1/verify", "", `{"type":"signup","token_hash":"`+c.EmailData.Hash+`"}`)
+		token, _ := session["access_token"].(string)
+
+		send(tc.instance, http.MethodPut, "/auth/v1/user", token, `{"email":"new-`+email+`"}`)
+		c = last()
+		check(c, "email_change")
+		for _, hash := range []string{c.EmailData.Hash, c.EmailData.HashNew} {
+			send(tc.instance, http.MethodPost, "/auth/v1/verify", "", `{"type":"email_change","token_hash":"`+hash+`"}`)
+		}
+		if got := send(tc.instance, http.MethodGet, "/auth/v1/user", token, "")["email"]; got != "new-"+email {
+			t.Errorf("%s: email after both confirmations = %v", tc.instance, got)
+		}
+	}
+	if users["h1"] == users["h2"] {
+		t.Errorf("both instances report user %s", users["h1"])
 	}
 }
 

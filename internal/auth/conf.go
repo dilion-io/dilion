@@ -71,7 +71,8 @@ const (
 	//
 	// DEVIATION: upstream's default is "/verify" because its API owns the root
 	// of its host. Dilion mounts the compatible surface under /auth/v1, so the
-	// default carries that prefix; the env overrides still work.
+	// default carries that prefix; the env overrides still work. With
+	// APIExternalURL set the default is that URL + "/verify" instead.
 	DefaultMailerURLPath = "/auth/v1/verify"
 
 	// DefaultCaptchaTimeout mirrors upstream's captcha verifier default: the
@@ -260,7 +261,8 @@ type MailerConfig struct {
 	OTPLength int `json:"otp_length"`
 	// Subjects mirrors GOTRUE_MAILER_SUBJECTS_*.
 	Subjects EmailContentConfig `json:"subjects"`
-	// URLPaths mirrors GOTRUE_MAILER_URLPATHS_* (defaults: "/verify").
+	// URLPaths mirrors GOTRUE_MAILER_URLPATHS_*. An empty one is the default,
+	// see DefaultMailerURLPath.
 	URLPaths EmailContentConfig `json:"url_paths"`
 	// ExternalHosts mirrors GOTRUE_MAILER_EXTERNAL_HOSTS: extra Host values the
 	// API answers on, used to build absolute links in emails.
@@ -639,6 +641,15 @@ type Config struct {
 	// SiteURL mirrors GOTRUE_SITE_URL: the default redirect target and an
 	// always-allowed redirect destination. Defaults to DefaultSiteURL.
 	SiteURL string `json:"site_url"`
+	// APIExternalURL mirrors API_EXTERNAL_URL: the public address of this API,
+	// mount path included (https://auth.example.com/auth/v1), used as is. Email
+	// links, the send_email hook's site_url, custom providers' callback, the SAML
+	// SP URLs and the default OIDC issuer are built on it. Unlike upstream it is
+	// optional: empty builds them on SiteURL and the request.
+	//
+	// It names one address, so it applies to the default instance only; other
+	// instances have ports.AuthSettings.APIExternalURL.
+	APIExternalURL string `json:"api_external_url"`
 	// URIAllowList mirrors GOTRUE_URI_ALLOW_LIST: a comma-separated list of glob
 	// patterns of additional allowed redirect URLs. See IsRedirectAllowed.
 	URIAllowList []string `json:"uri_allow_list"`
@@ -714,23 +725,8 @@ func DefaultConfig() *Config {
 			SecureEmailChangeEnabled: true,
 			OTPExp:                   3600,
 			OTPLength:                DefaultOTPLength,
-			// DILION DEFAULT: "/auth/v1/verify" (upstream defaults to
-			// "/verify"). Upstream's API is mounted at the ROOT of its own
-			// host, so "/verify" resolves correctly there; Dilion mounts the
-			// compatible surface under /auth/v1 (dilion.go), where "/verify"
-			// would produce a dead link. GOTRUE_MAILER_URLPATHS_* /
-			// DILION_AUTH_MAILER_URLPATHS_* still override, so a deployment
-			// that reverse-proxies /verify can restore upstream's value.
-			URLPaths: EmailContentConfig{
-				Invite:           DefaultMailerURLPath,
-				Confirmation:     DefaultMailerURLPath,
-				Recovery:         DefaultMailerURLPath,
-				EmailChange:      DefaultMailerURLPath,
-				MagicLink:        DefaultMailerURLPath,
-				Reauthentication: DefaultMailerURLPath,
-			},
-			ExternalHosts: []string{},
-			MaxFrequency:  time.Minute,
+			ExternalHosts:            []string{},
+			MaxFrequency:             time.Minute,
 		},
 		SMS: SMSConfig{
 			OTPExp:       60,
@@ -796,6 +792,8 @@ func LoadConfig() (*Config, error) {
 	c.Opaque.Enabled = envBool("OPAQUE_ENABLED", c.Opaque.MasterKey != "", fail)
 
 	c.SiteURL = envString("SITE_URL", c.SiteURL)
+	// Upstream documents this one without a prefix, so it is read that way too.
+	c.APIExternalURL = envString("API_EXTERNAL_URL", os.Getenv("API_EXTERNAL_URL"))
 	c.URIAllowList = envStringSlice("URI_ALLOW_LIST", c.URIAllowList)
 	c.DisableSignup = envBool("DISABLE_SIGNUP", c.DisableSignup, fail)
 	c.OTPCharacterSet = envString("OTP_CHARACTER_SET", c.OTPCharacterSet)
@@ -974,6 +972,10 @@ func (c *Config) Validate() error {
 	if _, err := url.Parse(c.SiteURL); err != nil {
 		return fmt.Errorf("auth: invalid SITE_URL %q: %w", c.SiteURL, err)
 	}
+	var err error
+	if c.APIExternalURL, err = parseAPIExternalURL(c.APIExternalURL); err != nil {
+		return err
+	}
 	if c.JWT.Exp <= 0 {
 		c.JWT.Exp = DefaultJWTExp
 	}
@@ -1022,14 +1024,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Mailer.MaxFrequency <= 0 {
 		c.Mailer.MaxFrequency = time.Minute
-	}
-	for _, p := range []*string{
-		&c.Mailer.URLPaths.Invite, &c.Mailer.URLPaths.Confirmation, &c.Mailer.URLPaths.Recovery,
-		&c.Mailer.URLPaths.EmailChange, &c.Mailer.URLPaths.MagicLink, &c.Mailer.URLPaths.Reauthentication,
-	} {
-		if strings.TrimSpace(*p) == "" {
-			*p = DefaultMailerURLPath
-		}
 	}
 	if c.SMS.MaxFrequency <= 0 {
 		c.SMS.MaxFrequency = time.Minute

@@ -280,7 +280,7 @@ func DiffHeaders(dilion, upstream http.Header) []Diff {
 
 // authPrefix is the mount prefix Dilion adds and upstream does not; a redirect
 // path that differs ONLY by this prefix is treated as equivalent (deviation
-// mailer-verify-path-prefix / saml-external-url / oidc-issuer-fallback).
+// mailer-verify-path-prefix).
 const authPrefix = "/auth/v1"
 
 // volatileQueryParams are result params of a redirect whose values differ per

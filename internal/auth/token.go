@@ -60,9 +60,8 @@ const (
 	AlgHS256 = "HS256"
 
 	// IssuerPathSuffix is appended to SiteURL to build the default OIDC issuer
-	// when GOTRUE_JWT_ISSUER / DILION_AUTH_JWT_ISSUER is not set. Upstream
-	// defaults the issuer to API_EXTERNAL_URL + "/auth/v1"; Dilion has no
-	// separate external-API URL, so SiteURL takes that role.
+	// when neither JWT_ISSUER nor API_EXTERNAL_URL is set. It is where dilion.go
+	// mounts this API.
 	IssuerPathSuffix = "/auth/v1"
 )
 
@@ -647,8 +646,8 @@ func peekHeader(token string) (alg, kid string) {
 }
 
 // issuerURL is the issuer advertised by OIDC discovery: the configured
-// GOTRUE_JWT_ISSUER, or SiteURL + /auth/v1 — the Dilion equivalent of upstream's
-// API_EXTERNAL_URL + /auth/v1 default. The result never ends in a slash.
+// GOTRUE_JWT_ISSUER, or the address of this API. The result never ends in a
+// slash.
 func issuerURL(cfg *Config, tokens *TokenService) string {
 	if tokens != nil && tokens.issuer != "" {
 		return tokens.issuer
@@ -658,7 +657,7 @@ func issuerURL(cfg *Config, tokens *TokenService) string {
 	}
 	iss := strings.TrimSpace(cfg.JWT.Issuer)
 	if iss == "" {
-		iss = strings.TrimRight(strings.TrimSpace(cfg.SiteURL), "/") + IssuerPathSuffix
+		iss = cfg.apiURL()
 	}
 	return strings.TrimRight(iss, "/")
 }

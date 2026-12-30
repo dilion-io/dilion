@@ -17,6 +17,30 @@
   `Pool`은 사용할 때마다 호출되고, 풀이 바뀌면 `KMS`도 다시 호출됩니다. 막 쓰려던 문장은
   실패하므로 한동안 쓰지 않은 풀만 닫으세요. 메트릭 수집은 닫힌 풀을 다시 열지 않습니다.
 
+## 인증 API의 주소
+
+`DILION_AUTH_API_EXTERNAL_URL`은 **default instance에만** 적용됩니다. 주소 하나로는 요청이 어느
+instance의 것인지 알 수 없기 때문입니다. 인증 API가 `SiteURL + /auth/v1`이 아닌 곳에 있는
+instance는 `WithAuthSettingsSource`에서 자기 주소를 돌려주세요.
+
+```go
+&dilion.AuthSettings{
+	SiteURL:        "https://a.example.com",
+	APIExternalURL: "https://api.a.example.com/auth/v1", // /auth/v1까지 포함
+}
+```
+
+| 만드는 주소 | `APIExternalURL`이 있을 때 | 없을 때 |
+| --- | --- | --- |
+| 메일 링크 | 그 주소 + `/verify` | `SiteURL` + `/auth/v1/verify` |
+| `send_email` 훅의 `site_url` | 그 주소 | `SiteURL` |
+| 커스텀·코드 정의 provider의 콜백 | 그 주소 + `/callback` | 요청이 들어온 호스트의 `/callback` |
+| SAML EntityID와 ACS | 그 주소 아래 | `SiteURL` + `/auth/v1` 아래 |
+| OIDC issuer (`JWT` issuer가 없을 때) | 그 주소 | `SiteURL` + `/auth/v1` |
+
+이미 운영 중인 instance에 값을 넣으면 SAML EntityID와 provider 콜백이 바뀔 수 있습니다. 먼저 IdP
+쪽 등록을 확인하세요.
+
 ## PgBouncer
 
 `DILION_DSN`에 transaction 모드 주소를 그대로 쓸 수 있습니다. prepared statement 때문에 다음 중

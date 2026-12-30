@@ -226,6 +226,12 @@ func newAPI(d Deps) *api {
 		a.outbound = *d.OutboundNetworks
 	}
 	a.limiters = buildLimiters(cfg)
+	// Right behind a proxy that adds the path, and otherwise a value copied from
+	// a setup where the API is at the root: every link would be dead.
+	if u := cfg.APIExternalURL; u != "" && !strings.HasSuffix(u, IssuerPathSuffix) {
+		a.log.Warn("auth: API_EXTERNAL_URL does not end in "+IssuerPathSuffix+", where this server mounts the API; links built on it need a proxy that maps it there",
+			"api_external_url", u)
+	}
 	return a
 }
 

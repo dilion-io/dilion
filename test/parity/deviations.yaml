@@ -112,11 +112,11 @@ deviations:
     endpoint: GET /auth/v1/.well-known/openid-configuration
     aspect: body-field
     field: issuer
-    dilion: "falls back to SiteURL + /auth/v1 when JWT_ISSUER unset (no API_EXTERNAL_URL concept)"
-    upstream: "derives issuer from API_EXTERNAL_URL"
+    dilion: "falls back to the API's own address (API_EXTERNAL_URL) when JWT_ISSUER is unset"
+    upstream: "empty when JWT_ISSUER is unset"
     reason: >
-      Dilion has no API_EXTERNAL_URL. Twin by setting DILION_AUTH_JWT_ISSUER ==
-      GOTRUE_JWT_ISSUER to a shared value so the issuer matches exactly.
+      A discovery document needs an issuer. Twin by setting DILION_AUTH_JWT_ISSUER
+      == GOTRUE_JWT_ISSUER to a shared value so the issuer matches exactly.
     source: internal/auth/wellknown.go:76
 
   - id: oidc-endpoint-urls
@@ -124,11 +124,10 @@ deviations:
     endpoint: GET /auth/v1/.well-known/openid-configuration
     aspect: body-field
     field: _endpoint
-    dilion: "advertises absolute endpoint URLs rooted at issuer (SiteURL + /auth/v1)"
+    dilion: "advertises absolute endpoint URLs rooted at issuer"
     upstream: "advertises host-root-relative paths (/oauth/authorize, /oauth/token, ...)"
     reason: >
-      Same base-URL root cause as oidc-issuer-fallback and mailer-verify-path-prefix:
-      Dilion has no API_EXTERNAL_URL and roots the document at issuer+/auth/v1.
+      Same cause as oidc-issuer-fallback: upstream's empty issuer leaves bare paths.
       Matches authorization_endpoint / token_endpoint / userinfo_endpoint /
       jwks_uri / registration_endpoint (all share the `_endpoint`/`_uri` suffix).
       Twin the base URLs (shared JWT_ISSUER) to make these identical.
@@ -139,7 +138,7 @@ deviations:
     endpoint: GET /auth/v1/.well-known/openid-configuration
     aspect: body-field
     field: jwks_uri
-    dilion: "absolute jwks_uri rooted at issuer + /auth/v1"
+    dilion: "absolute jwks_uri rooted at issuer"
     upstream: "host-root-relative /.well-known/jwks.json"
     reason: same base-URL deviation class as oidc-endpoint-urls (jwks_uri has no _endpoint suffix so it is listed explicitly).
     source: internal/auth/wellknown.go:76
@@ -177,11 +176,10 @@ deviations:
     endpoint: GET /auth/v1/.well-known/oauth-authorization-server
     aspect: body-field
     field: _endpoint
-    dilion: "advertises absolute endpoint URLs rooted at issuer (SiteURL + /auth/v1)"
+    dilion: "advertises absolute endpoint URLs rooted at issuer"
     upstream: "advertises host-root-relative paths (/oauth/authorize, /oauth/token, ...)"
     reason: >
-      Same base-URL root cause as oidc-endpoint-urls: Dilion has no API_EXTERNAL_URL
-      and roots the document at issuer+/auth/v1. Covers authorization_endpoint /
+      Same cause as oidc-endpoint-urls. Covers authorization_endpoint /
       token_endpoint / userinfo_endpoint / registration_endpoint (shared _endpoint
       suffix). Twin the base URLs (shared JWT_ISSUER) to make these identical.
     source: internal/auth/wellknown.go:76
@@ -190,16 +188,16 @@ deviations:
     endpoint: GET /auth/v1/.well-known/oauth-authorization-server
     aspect: body-field
     field: issuer
-    dilion: "falls back to SiteURL + /auth/v1 when JWT_ISSUER unset (no API_EXTERNAL_URL)"
-    upstream: "derives issuer from API_EXTERNAL_URL"
-    reason: same base-URL deviation class as oidc-issuer-fallback; twin via a shared JWT_ISSUER.
+    dilion: "falls back to the API's own address (API_EXTERNAL_URL) when JWT_ISSUER is unset"
+    upstream: "empty when JWT_ISSUER is unset"
+    reason: same deviation as oidc-issuer-fallback; twin via a shared JWT_ISSUER.
     source: internal/auth/wellknown.go:76
   - id: oauth-as-jwks-uri
     op: authOAuthAuthorizationServerMetadata
     endpoint: GET /auth/v1/.well-known/oauth-authorization-server
     aspect: body-field
     field: jwks_uri
-    dilion: "absolute jwks_uri rooted at issuer + /auth/v1"
+    dilion: "absolute jwks_uri rooted at issuer"
     upstream: "host-root-relative /.well-known/jwks.json"
     reason: same base-URL deviation class as oidc-jwks-uri (jwks_uri has no _endpoint suffix).
     source: internal/auth/wellknown.go:76
@@ -307,16 +305,6 @@ deviations:
     source: internal/auth/passkeys_manage.go:90
 
   # ---- SAML ------------------------------------------------------------------
-  - id: saml-external-url
-    op: authSamlMetadata
-    endpoint: GET /auth/v1/sso/saml/metadata
-    aspect: body-field
-    field: entityID
-    dilion: "builds SP entityID/ACS from SiteURL+/auth/v1 (no API_EXTERNAL_URL)"
-    upstream: "builds them from API_EXTERNAL_URL"
-    reason: same root cause as the OIDC issuer fallback; twin via matching base URLs.
-    source: internal/auth/saml_sp.go:29
-
   # ---- external id_token grant ----------------------------------------------
   - id: idtoken-allowed-issuers
     op: authToken
@@ -448,21 +436,6 @@ deviations:
       at creation Dilion already stamps and returns confirmed_at; upstream fills it
       lazily. The value is volatile (scrubbed); only its presence differs.
     source: "empirical vs supabase/auth:v2.201.0 (internal/auth/admin.go)"
-
-  - id: admin-generate-link-action-link
-    op: authAdminGenerateLink
-    endpoint: POST /auth/v1/admin/generate_link
-    aspect: body-field
-    field: action_link
-    dilion: "action_link is rooted at SiteURL + /auth/v1/verify (no API_EXTERNAL_URL)"
-    upstream: "action_link is rooted at API_EXTERNAL_URL + /verify"
-    reason: >
-      Same base-URL root cause as mailer-verify-path-prefix / oidc-endpoint-urls:
-      Dilion has no API_EXTERNAL_URL and builds the emailed link on SiteURL+/auth/v1.
-      The embedded token is volatile per-database; the OTP (email_otp) and
-      hashed_token are scrubbed. Twin the base URLs (shared JWT_ISSUER + a reverse
-      proxy stripping /auth/v1) to make the host+path identical.
-    source: internal/auth/mailflow.go:109; internal/auth/generate_link.go:64
 
   - id: admin-link-header-prefix
     op: authAdminListUsers
@@ -637,17 +610,6 @@ deviations:
 
   # The send_email hook, compared as a request body: op sendEmailHook is the
   # harness's own name for it.
-  - id: hook-site-url
-    op: sendEmailHook
-    endpoint: "send_email hook payload"
-    aspect: body-field
-    field: email_data.site_url
-    dilion: "SITE_URL"
-    upstream: "API_EXTERNAL_URL, the base of the auth API"
-    reason: >
-      A gap: receivers append /verify to site_url, which on Dilion misses the /auth/v1 mount.
-    source: "internal/auth/mailflow.go:526"
-
   - id: hook-empty-members
     op: sendEmailHook
     endpoint: "send_email hook payload"

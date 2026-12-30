@@ -338,6 +338,12 @@ type AuthSettings struct {
 	// besides SiteURL, as globs. nil keeps the server's list; an empty,
 	// non-nil list allows SiteURL only.
 	URIAllowList []string
+	// APIExternalURL is this instance's DILION_AUTH_API_EXTERNAL_URL: the public
+	// address of its auth API, mount path included
+	// (https://tenant.example.com/auth/v1). Empty keeps the server's value for
+	// the default instance only. That one address cannot serve the others, whose
+	// URLs are then built from SiteURL and the request, as without the setting.
+	APIExternalURL string
 }
 
 // AuthSettingsSource returns an instance's AuthSettings, or (nil, nil) to use

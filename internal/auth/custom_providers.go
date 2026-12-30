@@ -368,12 +368,15 @@ func (p *customRuntimeProvider) claimsToUserData(raw map[string]any) *userProvid
 	return data
 }
 
-// externalCallbackURL derives the absolute /callback URL from the current
-// request, so a custom provider (which has no configured redirect URI) uses the
-// same host the request arrived on. The redirect_uri sent at /authorize and at
+// externalCallbackURL is the absolute /callback URL of a custom provider, which
+// has no configured redirect URI: under APIExternalURL as upstream, or without one
+// on the host the request arrived on. The redirect_uri sent at /authorize and at
 // the token exchange are identical because both resolve to the same last path
 // segment ("callback") under the request's mount.
 func (a *api) externalCallbackURL(r *http.Request) string {
+	if base := a.site(r.Context()).APIExternalURL; base != "" {
+		return base + "/callback"
+	}
 	scheme := "https"
 	if r.TLS == nil {
 		if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {

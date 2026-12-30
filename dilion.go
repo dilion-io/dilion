@@ -347,11 +347,13 @@ func WithWorkerConcurrency(n int) Option {
 }
 
 // WithAuthSettingsSource sets, per instance, the parts of the /auth/v1
-// configuration that name the instance's application — its site URL and
-// redirect allow list — from embedder code, the way WithProviderSource does
+// configuration that name the instance's addresses — its site URL, redirect allow
+// list and the public address of its auth API — from embedder code, the way WithProviderSource does
 // for providers. A platform that serves one workspace per instance already
 // knows each workspace's address; fn returns it, and (nil, nil) keeps the
-// server-wide DILION_AUTH_SITE_URL and URI_ALLOW_LIST.
+// server-wide DILION_AUTH_SITE_URL and URI_ALLOW_LIST. The server-wide
+// DILION_AUTH_API_EXTERNAL_URL is the default instance's only: an instance whose
+// auth API is not at SiteURL + /auth/v1 needs its own APIExternalURL here.
 //
 //	dilion.WithAuthSettingsSource(func(ctx context.Context, instanceID string) (*dilion.AuthSettings, error) {
 //		ws, err := workspaces.Get(ctx, instanceID)
@@ -361,6 +363,7 @@ func WithWorkerConcurrency(n int) Option {
 //		return &dilion.AuthSettings{
 //			SiteURL:      "https://" + ws.Domain,
 //			URIAllowList: []string{"https://" + ws.Domain + "/**"},
+//			APIExternalURL: "https://" + ws.APIDomain + "/auth/v1",
 //		}, nil
 //	})
 func WithAuthSettingsSource(fn ports.AuthSettingsSource) Option {

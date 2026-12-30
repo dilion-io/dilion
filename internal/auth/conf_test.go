@@ -65,10 +65,9 @@ func TestDefaultConfig(t *testing.T) {
 	if c.Mailer.OTPExp != 3600 || c.Mailer.OTPLength != 6 {
 		t.Errorf("Mailer OTP = %d/%d, want 3600/6", c.Mailer.OTPExp, c.Mailer.OTPLength)
 	}
-	// DEVIATION from upstream's "/verify": Dilion mounts this surface under
-	// /auth/v1, so the default link path carries that prefix.
-	if c.Mailer.URLPaths.Confirmation != DefaultMailerURLPath || c.Mailer.URLPaths.Recovery != DefaultMailerURLPath {
-		t.Errorf("URLPaths = %+v, want %s", c.Mailer.URLPaths, DefaultMailerURLPath)
+	// Empty is "the /verify of this API" (urlPathFor), which depends on APIExternalURL.
+	if c.Mailer.URLPaths != (EmailContentConfig{}) || c.APIExternalURL != "" {
+		t.Errorf("URLPaths = %+v, APIExternalURL = %q, want both unset", c.Mailer.URLPaths, c.APIExternalURL)
 	}
 	if c.Mailer.MaxFrequency != time.Minute {
 		t.Errorf("Mailer.MaxFrequency = %v, want 1m", c.Mailer.MaxFrequency)
