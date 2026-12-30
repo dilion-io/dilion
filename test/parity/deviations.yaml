@@ -16,11 +16,11 @@
 #   upstream  what GoTrue emits
 #   reason    why the deviation exists (source: in-code comment or empirical run)
 #   source    file:line of the authoritative in-code note, or "empirical" when
-#             observed against supabase/auth:v2.196.0 in this environment
+#             observed against supabase/auth:v2.201.0 in this environment
 #
 # Provenance: every entry below is either harvested from a "Deviation" / "DILION
 # DEVIATION" / "DILION-ONLY" comment in internal/auth/*.go, or was observed
-# directly by booting supabase/auth:v2.196.0 during harness bring-up.
+# directly by booting supabase/auth:v2.201.0 during harness bring-up.
 #
 # NOTE on config-twinning vs deviations: many *apparent* differences (autoconfirm
 # default, refresh-token reuse interval, mailer URL paths) are neutralised by
@@ -29,19 +29,19 @@
 # config are true deviations.
 
 deviations:
-  # ---- verified empirically against supabase/auth:v2.196.0 -------------------
+  # ---- verified empirically against supabase/auth:v2.201.0 -------------------
   - id: health-version
     op: authHealth
     endpoint: GET /auth/v1/health
     aspect: body-field
     field: version
     dilion: "0.1.0 (auth.Version const)"
-    upstream: "the GoTrue release string, e.g. v2.196.0"
+    upstream: "the GoTrue release string, e.g. v2.201.0"
     reason: >
       Both report name="GoTrue" and the identical description (supabase-js and
       the Supabase CLI match on those). Only the build version differs; it is a
       volatile build identifier and is scrubbed before diffing.
-    source: "internal/auth/auth.go:34,278 (empirical: upstream reported v2.196.0)"
+    source: "internal/auth/auth.go:34,278 (empirical: upstream reported v2.201.0)"
 
   - id: settings-saml-next-key
     op: authSettings
@@ -102,8 +102,8 @@ deviations:
     endpoint: GET /auth/v1/.well-known/openid-configuration
     aspect: body-field
     field: id_token_signing_alg_values_supported
-    dilion: 'reflects what the deployment can verify: ["ES256"] with a key set, ["HS256"] symmetric-only'
-    upstream: 'hard-coded ["RS256","HS256","ES256"] (upstream carries a TODO to do the same)'
+    dilion: 'reflects what the deployment can verify: ["ES256"] or ["ES384"] with a key set, ["HS256"] symmetric-only'
+    upstream: 'hard-coded ["RS256","HS256","ES256","ES384","ES512"] (upstream carries a TODO to do the same)'
     reason: Dilion advertises only algorithms it can actually verify.
     source: internal/auth/wellknown.go:76
 
@@ -219,7 +219,7 @@ deviations:
     aspect: body-field
     field: id_token_signing_alg_values_supported
     dilion: 'reflects what the deployment can verify (["HS256"] symmetric-only here)'
-    upstream: 'hard-coded ["RS256","HS256","ES256"]'
+    upstream: 'hard-coded ["RS256","HS256","ES256","ES384","ES512"]'
     reason: same as jwks-alg-reflects-keys — Dilion advertises only algorithms it can verify.
     source: internal/auth/wellknown.go:76
 
@@ -362,16 +362,16 @@ deviations:
     source: internal/auth/conf.go:328; internal/auth/sms_twilio.go:18
 
   # ---- token signing ---------------------------------------------------------
-  - id: es256-not-rs256
+  - id: ec-only-signing
     op: "*"
     endpoint: "* (asymmetric JWT signing)"
     aspect: jwt-claim
     field: alg
-    dilion: "asymmetric signing is ES256 (small curve/keys/tokens)"
-    upstream: "supports RS256 as well"
+    dilion: "asymmetric signing is ES256 or ES384"
+    upstream: "supports RS256, ES512 and EdDSA as well"
     reason: >
       Project decision, not upstream parity. HS256 (shared secret) is fully
-      cross-verifiable, which is what the harness uses; ES256 vs RS256 only
+      cross-verifiable, which is what the harness uses; the algorithm only
       matters for the asymmetric path.
     source: internal/auth/token.go:47
 
@@ -388,7 +388,7 @@ deviations:
 
   # ---- discovered empirically during harness bring-up (identical config) -----
   # These are real Dilion<->GoTrue differences observed with both servers on the
-  # twinned config in compose.parity.yml against supabase/auth:v2.196.0.
+  # twinned config in compose.parity.yml against supabase/auth:v2.201.0.
   - id: user-metadata-not-mirrored
     op: "*"
     endpoint: "* (user object on signup / token / GET-PUT user)"
@@ -400,7 +400,7 @@ deviations:
       Upstream copies the verified identity attributes into user_metadata; Dilion
       keeps user_metadata as caller-owned data only. Consistent across authSignup,
       authToken and authGetUser/authUpdateUser.
-    source: "empirical vs supabase/auth:v2.196.0 (internal/auth/user.go, signup.go)"
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/user.go, signup.go)"
 
   - id: identity-email-verified
     op: "*"
@@ -412,8 +412,9 @@ deviations:
     reason: >
       Dilion marks the email identity verified once the address is confirmed;
       upstream leaves the identity-level flag false and tracks verification on the
-      user object. Observed on authToken / authGetUser / authUpdateUser.
-    source: "empirical vs supabase/auth:v2.196.0 (internal/auth/identity.go)"
+      user object. Observed on authSignup / authToken / authGetUser /
+      authUpdateUser.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/identity.go)"
 
   - id: signup-confirmed-at-present
     op: authSignup
@@ -426,7 +427,7 @@ deviations:
       With autoconfirm on, Dilion already stamps and returns confirmed_at at
       signup; upstream fills it on the next fetch. The value itself is volatile
       (scrubbed); only its presence differs.
-    source: "empirical vs supabase/auth:v2.196.0"
+    source: "empirical vs supabase/auth:v2.201.0"
 
   - id: token-weak-password-field
     op: authToken
@@ -442,7 +443,7 @@ deviations:
       pointer on every grant, which defeats `omitempty` and renders
       `weak_password: null`; Dilion types it *WeakPasswordError, so the key is
       simply absent. When populated the two bodies are identical.
-    source: "internal/auth/models.go (AccessTokenResponse.WeakPassword); empirical vs supabase/auth:v2.196.0"
+    source: "internal/auth/models.go (AccessTokenResponse.WeakPassword); empirical vs supabase/auth:v2.201.0"
 
   - id: admin-create-confirmed-at
     op: authAdminCreateUser
@@ -455,7 +456,7 @@ deviations:
       Same root cause as signup-confirmed-at-present: with the address confirmed
       at creation Dilion already stamps and returns confirmed_at; upstream fills it
       lazily. The value is volatile (scrubbed); only its presence differs.
-    source: "empirical vs supabase/auth:v2.196.0 (internal/auth/admin.go)"
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/admin.go)"
 
   - id: admin-generate-link-action-link
     op: authAdminGenerateLink
@@ -483,4 +484,4 @@ deviations:
       Same root cause as mailer-verify-path-prefix: Dilion mounts under /auth/v1.
       (The harness also stops comparing Link / X-Total-Count outright, because the
       row COUNT they encode is per-database and volatile across two instances.)
-    source: "empirical vs supabase/auth:v2.196.0 (internal/auth/admin.go)"
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/admin.go)"

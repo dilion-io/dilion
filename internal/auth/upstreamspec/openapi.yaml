@@ -732,7 +732,7 @@ paths:
       responses:
         302:
           $ref: "#/components/responses/OAuthAuthorizeRedirectResponse"
-    
+
   /user/identities/{identityId}:
     parameters:
       - name: identityId
@@ -760,7 +760,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/responses/UnauthorizedResponse"
+                $ref: "#/components/schemas/ErrorSchema"
               examples:
                 example:
                   summary: no_authorization
@@ -771,7 +771,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/responses/ForbiddenResponse"
+                $ref: "#/components/schemas/ErrorSchema"
               examples:
                 example:
                   summary: bad_jwt
@@ -796,7 +796,7 @@ paths:
                   summary: validation_failed
                   value:
                     error_code: validation_failed
-        422: 
+        422:
           description: Unprocessable entity
           content:
             application/json:
@@ -953,6 +953,8 @@ paths:
   /factors:
     post:
       summary: Begin enrolling a new factor for MFA.
+      description: >
+        Starts enrollment of a `totp`, `phone` or `webauthn` factor. Recovery codes are not enrolled through this endpoint; use `POST /factors/recovery-codes` instead.
       tags:
         - user
       security:
@@ -1049,8 +1051,8 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: '#/components/schemas/TOTPPhoneChallengeResponse'
-                  - $ref: '#/components/schemas/WebAuthnChallengeResponse'
+                  - $ref: "#/components/schemas/TOTPPhoneChallengeResponse"
+                  - $ref: "#/components/schemas/WebAuthnChallengeResponse"
         400:
           $ref: "#/components/responses/BadRequestResponse"
         429:
@@ -1130,7 +1132,7 @@ paths:
       responses:
         200:
           description: >
-            This MFA factor is removed (unenrolled) and cannot be used for increasing the AAL level of user's sessions. Client libraries should use the `POST /token?grant_type=refresh_token` endpoint to get a new access and refresh token with a decreased AAL.
+            This MFA factor is removed (unenrolled) and cannot be used for increasing the AAL level of user's sessions. Recovery codes can never be the user's only second factor, so when this was the user's last verified second factor their recovery codes are removed with it and sessions that reached AAL2 with a recovery code are downgraded to AAL1. Client libraries should use the `POST /token?grant_type=refresh_token` endpoint to get a new access and refresh token with a decreased AAL.
           content:
             application/json:
               schema:
@@ -1142,6 +1144,338 @@ paths:
                     example: 2b306a77-21dc-4110-ba71-537cb56b9e98
         400:
           $ref: "#/components/responses/BadRequestResponse"
+        422:
+          description: >
+            Unprocessable entity. Returned when the factor is a recovery-code factor (use `DELETE /factors/recovery-codes` instead), or when the session does not have the required AAL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: validation_failed
+                  value:
+                    error_code: validation_failed
+                example1:
+                  summary: insufficient_aal
+                  value:
+                    error_code: insufficient_aal
+
+  /factors/recovery-codes:
+    get:
+      summary: Get the status of the user's MFA recovery codes.
+      description: >
+        Returns the recovery-code factor ID together with the total number of codes and how many are still unused. Code values are never returned after generation. Works regardless of whether recovery-code enrollment or verification is enabled on the server.
+      tags:
+        - user
+      security:
+        - APIKeyAuth: []
+          UserAuth: []
+      responses:
+        200:
+          description: The user's recovery-code status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MFARecoveryCodesStatusSchema"
+        403:
+          description: Forbidden error. Anonymous users cannot use recovery codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: no_authorization
+                  value:
+                    error_code: no_authorization
+        404:
+          description: The user has not enrolled recovery codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: mfa_factor_not_found
+                  value:
+                    error_code: mfa_factor_not_found
+    post:
+      summary: Generate the user's one-time set of MFA recovery codes.
+      description: >
+        Creates a verified `recovery_code` factor together with a set of single-use codes. The plaintext codes are returned exactly once, in canonical form. Requires an AAL2 session and at least one other verified factor, because recovery codes can never be the user's only second factor. Use `POST /factors/recovery-codes/regenerate` to rotate an existing set.
+      tags:
+        - user
+      security:
+        - APIKeyAuth: []
+          UserAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                friendly_name:
+                  type: string
+                  description: >
+                    Name shown in the user's factor list. Subject to the same per-user uniqueness rule as any other factor. Defaults to `Recovery codes` when omitted or blank.
+      responses:
+        200:
+          description: >
+            Recovery codes were generated. Show the `codes` to the user now; they cannot be retrieved again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MFARecoveryCodesSchema"
+        400:
+          $ref: "#/components/responses/BadRequestResponse"
+        403:
+          description: Forbidden error. Requires an AAL2 session; anonymous users cannot use recovery codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: insufficient_aal
+                  value:
+                    error_code: insufficient_aal
+                example1:
+                  summary: no_authorization
+                  value:
+                    error_code: no_authorization
+        422:
+          description: >
+            Unprocessable entity. Recovery-code enrollment is disabled on the server, the user has no other verified factor, recovery codes are already enrolled (use `POST /factors/recovery-codes/regenerate`), the friendly name is already used by another factor, or the user has reached the maximum number of enrolled or verified factors.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: mfa_recovery_codes_enroll_not_enabled
+                  value:
+                    error_code: mfa_recovery_codes_enroll_not_enabled
+                example1:
+                  summary: mfa_recovery_codes_sole_factor
+                  value:
+                    error_code: mfa_recovery_codes_sole_factor
+                example2:
+                  summary: mfa_verified_factor_exists
+                  value:
+                    error_code: mfa_verified_factor_exists
+                example3:
+                  summary: mfa_factor_name_conflict
+                  value:
+                    error_code: mfa_factor_name_conflict
+                example4:
+                  summary: too_many_enrolled_mfa_factors
+                  value:
+                    error_code: too_many_enrolled_mfa_factors
+    delete:
+      summary: Revoke the user's MFA recovery codes.
+      description: >
+        Removes the recovery-code factor and all of its codes. Sessions that reached AAL2 with a recovery code are downgraded to AAL1. Requires an AAL2 session that was not itself verified with a recovery code. Works regardless of whether recovery-code enrollment or verification is enabled on the server.
+      tags:
+        - user
+      security:
+        - APIKeyAuth: []
+          UserAuth: []
+      responses:
+        200:
+          description: The recovery-code factor was removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                    example: 2b306a77-21dc-4110-ba71-537cb56b9e98
+        403:
+          description: Forbidden error. Requires an AAL2 session; anonymous users cannot use recovery codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: insufficient_aal
+                  value:
+                    error_code: insufficient_aal
+                example1:
+                  summary: no_authorization
+                  value:
+                    error_code: no_authorization
+        404:
+          description: The user has not enrolled recovery codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: mfa_factor_not_found
+                  value:
+                    error_code: mfa_factor_not_found
+        422:
+          description: Unprocessable entity. The session was verified with a recovery code. Verify with another factor first, or unenroll the factor the user has lost access to.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: mfa_recovery_codes_in_use
+                  value:
+                    error_code: mfa_recovery_codes_in_use
+
+  /factors/recovery-codes/verify:
+    post:
+      summary: Verify a recovery code and upgrade the session to AAL2.
+      description: >
+        Redeems one single-use recovery code from an AAL1 session. The submitted code is normalized before comparison: whitespace and `-` separators are removed and letters are lowercased, so `K4M9-X7QP-2AB8-HT3Z` and `k4m9x7qp2ab8ht3z` are equivalent. A matched code is consumed and cannot be used again.
+      tags:
+        - user
+      security:
+        - APIKeyAuth: []
+          UserAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - code
+              properties:
+                code:
+                  type: string
+                  description: The recovery code to redeem. Separators, whitespace and letter case are ignored.
+                  example: K4M9-X7QP-2AB8-HT3Z
+      responses:
+        200:
+          description: >
+            The recovery code was accepted and consumed. These new credentials have an increased Authenticator Assurance Level (AAL) and an `amr` claim that includes `mfa/recovery_code`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessTokenResponseSchema"
+        400:
+          description: Bad request. The body could not be parsed or `code` is missing or empty.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: validation_failed
+                  value:
+                    error_code: validation_failed
+        403:
+          description: Forbidden error. The MFA verification attempt hook rejected the attempt or the user is anonymous.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: mfa_verification_rejected
+                  value:
+                    error_code: mfa_verification_rejected
+                example1:
+                  summary: no_authorization
+                  value:
+                    error_code: no_authorization
+        422:
+          description: >
+            Unprocessable entity. `mfa_verification_failed` is returned for a wrong code, an already-used code and when no recovery codes are enrolled. `mfa_recovery_codes_verify_not_enabled` is returned when recovery-code verification is disabled on the server.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: mfa_verification_failed
+                  value:
+                    error_code: mfa_verification_failed
+                example1:
+                  summary: mfa_recovery_codes_verify_not_enabled
+                  value:
+                    error_code: mfa_recovery_codes_verify_not_enabled
+        429:
+          description: >
+            Too many requests. Either the IP-based rate limit was breached (`over_request_rate_limit`), or the per-user lockout is active after too many consecutive failed attempts (`mfa_recovery_codes_locked`). Regenerating the codes from an AAL2 session clears the lock.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: over_request_rate_limit
+                  value:
+                    error_code: over_request_rate_limit
+                example1:
+                  summary: mfa_recovery_codes_locked
+                  value:
+                    error_code: mfa_recovery_codes_locked
+
+  /factors/recovery-codes/regenerate:
+    post:
+      summary: Replace the user's MFA recovery codes with a new set.
+      description: >
+        Atomically invalidates all existing codes, issues a fresh set and clears any active verification lockout. The new plaintext codes are returned exactly once. Requires an AAL2 session.
+      tags:
+        - user
+      security:
+        - APIKeyAuth: []
+          UserAuth: []
+      responses:
+        200:
+          description: >
+            Recovery codes were regenerated. Show the `codes` to the user now; they cannot be retrieved again and the previous codes no longer work.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MFARecoveryCodesSchema"
+        403:
+          description: Forbidden error. Requires an AAL2 session; anonymous users cannot use recovery codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: insufficient_aal
+                  value:
+                    error_code: insufficient_aal
+                example1:
+                  summary: no_authorization
+                  value:
+                    error_code: no_authorization
+        404:
+          description: The user has not enrolled recovery codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: mfa_factor_not_found
+                  value:
+                    error_code: mfa_factor_not_found
+        422:
+          description: Unprocessable entity. Recovery-code enrollment is disabled on the server.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSchema"
+              examples:
+                example:
+                  summary: mfa_recovery_codes_enroll_not_enabled
+                  value:
+                    error_code: mfa_recovery_codes_enroll_not_enabled
 
   /callback:
     get:
@@ -1500,6 +1834,10 @@ paths:
                             - passkey_created
                             - passkey_updated
                             - passkey_deleted
+                            - recovery_codes_generated
+                            - recovery_codes_verified
+                            - recovery_codes_regenerated
+                            - recovery_codes_deleted
                         log_type:
                           type: string
                           description: |-
@@ -1628,13 +1966,25 @@ paths:
       security:
         - APIKeyAuth: []
           AdminAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                should_soft_delete:
+                  type: boolean
+                  default: false
+                  description: Soft delete the user instead of permanently deleting their account.
       responses:
         200:
-          description: User's account data.
+          description: Empty JSON object. No user data is returned after hard or soft deletion.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/UserSchema"
+                type: object
+                additionalProperties: false
+                example: {}
         401:
           $ref: "#/components/responses/UnauthorizedResponse"
         403:
@@ -1726,6 +2076,8 @@ paths:
                 $ref: "#/components/schemas/ErrorSchema"
     delete:
       summary: Remove a user's MFA factor.
+      description: >
+        Removes the factor and downgrades the sessions that reached AAL2 with it. Recovery codes can never be the user's only second factor, so when this was the user's last verified second factor their recovery codes are removed with it.
       tags:
         - admin
       security:
@@ -1800,6 +2152,10 @@ paths:
                     format: hostname
                 attribute_mapping:
                   $ref: "#/components/schemas/SAMLAttributeMappingSchema"
+                dedicated_scope:
+                  type: boolean
+                  description: >
+                    When `true`, this provider's SAML ACS URL and entity ID are scoped to its own provider ID instead of the ones shared by all SAML providers in this project. The same signing key is still used. This cannot be changed once the provider is created.
       responses:
         200:
           description: SSO provider was created.
@@ -1849,7 +2205,7 @@ paths:
     put:
       summary: Update details about a SSO provider.
       description: >
-        You can only update only one of `metadata_url` or `metadata_xml` at once. The SAML Metadata represented by these updates must advertize the same Identity Provider EntityID. Do not include the `domains` or `attribute_mapping` property to keep the existing database values.
+        You can only update only one of `metadata_url` or `metadata_xml` at once. The SAML Metadata represented by these updates must advertize the same Identity Provider EntityID. Do not include the `domains` or `attribute_mapping` property to keep the existing database values. `dedicated_scope` cannot be changed once the provider is created, and this request fails if it is included.
       tags:
         - admin
       security:
@@ -2295,7 +2651,6 @@ paths:
                 - identifier
                 - name
                 - client_id
-                - client_secret
               properties:
                 provider_type:
                   type: string
@@ -2317,7 +2672,21 @@ paths:
                   description: OAuth client ID from the provider
                 client_secret:
                   type: string
-                  description: OAuth client secret (will be encrypted at rest)
+                  description: OAuth client secret (will be encrypted at rest). Required when client_auth_method is 'client_secret', and must not be set when it is 'private_key_jwt'.
+                client_auth_method:
+                  type: string
+                  enum:
+                    - client_secret
+                    - private_key_jwt
+                  default: client_secret
+                  description: >
+                    How the server authenticates to the provider's token endpoint. 'private_key_jwt' sends a signed
+                    client assertion (RFC 7523) instead of a client secret. It is currently only available for OIDC providers,
+                    and only when client assertions are enabled on the server; otherwise the request is rejected with 400.
+                client_assertion_audience:
+                  type: string
+                  maxLength: 2048
+                  description: Overrides the aud claim of client assertions, which defaults to the provider's issuer. Only allowed with client_auth_method 'private_key_jwt'.
                 acceptable_client_ids:
                   type: array
                   items:
@@ -2454,7 +2823,7 @@ paths:
                   summary: OIDC discovery fetch failed
                   value:
                     error_code: validation_failed
-                    msg: "Failed to fetch OIDC discovery document from \"https://example.com/.well-known/openid-configuration\""
+                    msg: 'Failed to fetch OIDC discovery document from "https://example.com/.well-known/openid-configuration"'
                 discovery_invalid:
                   summary: OIDC discovery missing required fields
                   value:
@@ -2464,7 +2833,7 @@ paths:
                   summary: OIDC discovery issuer mismatch
                   value:
                     error_code: validation_failed
-                    msg: "OIDC discovery issuer mismatch: discovery document reports \"https://other.example.com\" but expected \"https://example.com\""
+                    msg: 'OIDC discovery issuer mismatch: discovery document reports "https://other.example.com" but expected "https://example.com"'
         401:
           $ref: "#/components/responses/UnauthorizedResponse"
         403:
@@ -2554,7 +2923,20 @@ paths:
                   description: OAuth client ID
                 client_secret:
                   type: string
-                  description: OAuth client secret (only provide if changing, will be encrypted)
+                  description: OAuth client secret (only provide if changing, will be encrypted). Required when switching client_auth_method to 'client_secret', and must not be set for 'private_key_jwt' providers.
+                client_auth_method:
+                  type: string
+                  enum:
+                    - client_secret
+                    - private_key_jwt
+                  description: >
+                    How the server authenticates to the provider's token endpoint. Switching to 'private_key_jwt' clears
+                    the stored client secret, and switching to 'client_secret' clears client_assertion_audience.
+                    'private_key_jwt' is currently only available for OIDC providers, and only when client assertions are enabled on the server.
+                client_assertion_audience:
+                  type: string
+                  maxLength: 2048
+                  description: Overrides the aud claim of client assertions. An empty string clears the override. Only allowed for 'private_key_jwt' providers.
                 acceptable_client_ids:
                   type: array
                   items:
@@ -2647,12 +3029,12 @@ paths:
                   summary: OIDC discovery fetch failed
                   value:
                     error_code: validation_failed
-                    msg: "Failed to fetch OIDC discovery document from \"https://example.com/.well-known/openid-configuration\""
+                    msg: 'Failed to fetch OIDC discovery document from "https://example.com/.well-known/openid-configuration"'
                 discovery_issuer_mismatch:
                   summary: OIDC discovery issuer mismatch
                   value:
                     error_code: validation_failed
-                    msg: "OIDC discovery issuer mismatch: discovery document reports \"https://other.example.com\" but expected \"https://example.com\""
+                    msg: 'OIDC discovery issuer mismatch: discovery document reports "https://other.example.com" but expected "https://example.com"'
         401:
           $ref: "#/components/responses/UnauthorizedResponse"
         403:
@@ -3322,6 +3704,10 @@ components:
               type: string
             attribute_mapping:
               $ref: "#/components/schemas/SAMLAttributeMappingSchema"
+            dedicated_scope:
+              type: boolean
+              description: >
+                When `true`, this provider's SAML ACS URL and entity ID are scoped to its own provider ID instead of the ones shared by all SAML providers in this project. The same signing key is still used. This cannot be changed once the provider is created.
 
     AccessTokenResponseSchema:
       type: object
@@ -3380,6 +3766,7 @@ components:
             - totp
             - phone
             - webauthn
+            - recovery_code
         webauthn_credential:
           type: string
         phone:
@@ -3397,6 +3784,52 @@ components:
           format: date-time
           nullable: true
 
+    MFARecoveryCodesStatusSchema:
+      type: object
+      description: Enrollment status of the user's MFA recovery codes. Never contains code values.
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: ID of the user's `recovery_code` factor.
+        type:
+          type: string
+          description: Always `recovery_code`.
+        total:
+          type: integer
+          description: Number of codes in the current set.
+          example: 10
+        remaining:
+          type: integer
+          description: Number of codes in the current set that have not been used yet.
+          example: 9
+
+    MFARecoveryCodesSchema:
+      type: object
+      description: >
+        A freshly generated set of MFA recovery codes. Returned only by `POST /factors/recovery-codes` and `POST /factors/recovery-codes/regenerate`; the codes cannot be retrieved afterwards.
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: ID of the user's `recovery_code` factor.
+        type:
+          type: string
+          description: Always `recovery_code`.
+        friendly_name:
+          type: string
+          example: Recovery codes
+        total:
+          type: integer
+          description: Number of codes in the set.
+          example: 10
+        codes:
+          type: array
+          description: >
+            The plaintext single-use codes in canonical form (16 characters by default). Show them to the user once.
+          items:
+            type: string
+            example: k4m9x7qp2ab8ht3z
 
     IdentitySchema:
       type: object
@@ -3484,7 +3917,7 @@ components:
                     - publicKey
                   properties:
                     publicKey:
-                      $ref: '#/components/schemas/CredentialCreationOptions'
+                      $ref: "#/components/schemas/CredentialCreationOptions"
             - type: object
               required:
                 - type
@@ -3500,7 +3933,7 @@ components:
                     - publicKey
                   properties:
                     publicKey:
-                      $ref: '#/components/schemas/CredentialRequestOptions'
+                      $ref: "#/components/schemas/CredentialRequestOptions"
           discriminator:
             propertyName: type
 
@@ -3524,7 +3957,7 @@ components:
           type: array
           description: List of acceptable credentials for authentication
           items:
-            $ref: '#/components/schemas/PublicKeyCredentialDescriptor'
+            $ref: "#/components/schemas/PublicKeyCredentialDescriptor"
         userVerification:
           type: string
           enum: [required, preferred, discouraged]
@@ -3605,7 +4038,7 @@ components:
           type: array
           description: List of credentials to exclude (prevent re-registration)
           items:
-            $ref: '#/components/schemas/PublicKeyCredentialDescriptor'
+            $ref: "#/components/schemas/PublicKeyCredentialDescriptor"
         authenticatorSelection:
           type: object
           properties:
@@ -3617,7 +4050,7 @@ components:
               type: boolean
               description: Whether to require a resident key (deprecated, use residentKey)
             residentKey:
-              type: string  
+              type: string
               enum: [required, preferred, discouraged]
               description: Resident key requirement
             userVerification:
@@ -3767,6 +4200,15 @@ components:
         client_id:
           type: string
           description: OAuth client ID
+        client_auth_method:
+          type: string
+          enum:
+            - client_secret
+            - private_key_jwt
+          description: How the server authenticates to the provider's token endpoint. The client secret itself is never returned.
+        client_assertion_audience:
+          type: string
+          description: Override for the aud claim of client assertions. Omitted when not set.
         acceptable_client_ids:
           type: array
           items:
