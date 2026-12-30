@@ -1,6 +1,6 @@
 module dilion-opaque-interop
 
-go 1.26.8
+go 1.27.5
 
 require github.com/bytemare/opaque v0.18.0
 

@@ -16,7 +16,7 @@ API 호출 예시와 처리 제약은 [사용 사례](docs/use-cases.md)에 정�
 
 ## 로컬 실행
 
-Go 1.26.8 이상, Docker Compose, GNU Make가 필요합니다.
+Go 1.27.5 이상, Docker Compose, GNU Make가 필요합니다.
 
 ```bash
 make dev
