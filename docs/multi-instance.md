@@ -20,8 +20,12 @@
 ## PgBouncer
 
 transaction 모드에서 동작합니다. 1.21 이상에서 `max_prepared_statements`를 켜거나, pgx의
-`default_query_exec_mode`를 `exec`로 바꾸세요. **마이그레이션만은 PostgreSQL에 직접
-연결하세요.** 동시 실행을 막는 잠금이 세션 단위입니다.
+`default_query_exec_mode`를 `exec`로 바꾸세요. 서버가 시작할 때 실행하는 마이그레이션도
+같은 연결로 동작하므로 직접 연결용 DSN은 필요 없습니다.
+
+v0.0.7 이하는 마이그레이션 잠금이 세션 단위라 PgBouncer를 거치면 잠금이 서버 연결에 남을 수
+있습니다. 업그레이드한 서버가 시작 중에 멈춰 있으면 PgBouncer 관리 콘솔에서 `RECONNECT`를
+실행해 남은 잠금을 푸세요.
 
 ## 백그라운드 작업의 주기
 
@@ -50,7 +54,7 @@ instance마다 도는 poller는 없습니다. 공용 스케줄러가 방문할 �
 | webhook·커넥터 전달 | 작업 행의 `running` 상태와 시도 번호 | 10분 뒤 재시도 |
 | 동의 재확인 알림 | 트랜잭션 잠금 후 재확인 | 롤백되어 다음 방문에 실행 |
 | 보존 기간·인증 정리 | `for update skip locked`, 멱등 삭제 | 다음 방문에 실행 |
-| 마이그레이션 | 세션 advisory lock | 연결이 끊기면 해제 |
+| 마이그레이션 | 파일마다 트랜잭션 advisory lock | 롤백되어 다음 시작 때 실행 |
 
 - 전달은 **최소 한 번**입니다. 응답을 받은 뒤 기록하기 전에 죽으면 다시 보냅니다. 받는 쪽은
   `Idempotency-Key` 헤더(커넥터는 `TaskID`)로 중복을 걸러야 합니다. 커넥터 호출은 8분이
