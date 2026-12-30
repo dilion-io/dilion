@@ -141,6 +141,9 @@ func twoInstanceServer(t *testing.T, extra ...Option) (*Server, *pgxpool.Pool, *
 		WithMasterKey(key),
 		WithJWTSecret([]byte("test-secret-test-secret-test-sec")),
 		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		WithAuthSettingsSource(func(_ context.Context, id string) (*AuthSettings, error) {
+			return &AuthSettings{APIExternalURL: "https://" + id + ".example/auth/v1"}, nil
+		}),
 	}, extra...)...)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -662,7 +665,7 @@ func TestAuthMailIsPerInstance(t *testing.T) {
 			if id == "h1" {
 				return &AuthSettings{SiteURL: "https://h1.example", APIExternalURL: "https://api.h1.example/auth/v1"}, nil
 			}
-			return &AuthSettings{SiteURL: "https://h2.example"}, nil
+			return &AuthSettings{SiteURL: "https://h2.example", APIExternalURL: "https://api.h2.example/auth/v1"}, nil
 		}))
 
 	// The same person in both instances, as two unrelated accounts.
@@ -706,7 +709,7 @@ func TestAuthMailIsPerInstance(t *testing.T) {
 		db             *pgxpool.Pool
 	}{
 		{"h1", "https://api.h1.example/auth/v1", h1},
-		{"h2", "https://h2.example", h2}, // no API address of its own: site_url as without the setting
+		{"h2", "https://api.h2.example/auth/v1", h2},
 	} {
 		check := func(c call, action string) {
 			t.Helper()

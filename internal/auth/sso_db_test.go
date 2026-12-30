@@ -39,7 +39,10 @@ import (
 
 // ---- harness ---------------------------------------------------------------
 
-const ssoTestSiteURL = "http://localhost:3000"
+const (
+	ssoTestSiteURL = "http://localhost:3000"
+	ssoTestAPIURL  = "http://localhost:8787/auth/v1"
+)
 
 type ssoEnv struct {
 	*testEnv
@@ -63,7 +66,7 @@ func (e *ssoEnv) samlPath(endpoint string) string {
 func ssoTestConfig(t *testing.T) *Config {
 	t.Helper()
 	cfg := testConfig()
-	cfg.SiteURL = ssoTestSiteURL
+	cfg.SiteURL, cfg.APIExternalURL = ssoTestSiteURL, ssoTestAPIURL
 	cfg.URIAllowList = []string{"http://localhost:3000/**", "https://app.test/**"}
 	cfg.SAML.Enabled = true
 	cfg.SAML.PrivateKey = testSAMLPrivateKey(t)
@@ -374,7 +377,7 @@ func TestSAMLServiceProviderMetadata(t *testing.T) {
 		t.Fatalf("SP metadata is not valid SAML metadata: %v\n%s", err, rec.Body.String())
 	}
 
-	wantEntityID := ssoTestSiteURL + "/auth/v1/sso/saml/metadata"
+	wantEntityID := ssoTestAPIURL + "/sso/saml/metadata"
 	if md.EntityID != wantEntityID {
 		t.Errorf("EntityID = %q, want %q", md.EntityID, wantEntityID)
 	}
@@ -383,7 +386,7 @@ func TestSAMLServiceProviderMetadata(t *testing.T) {
 	}
 	spd := md.SPSSODescriptors[0]
 
-	wantACS := ssoTestSiteURL + "/auth/v1/sso/saml/acs"
+	wantACS := ssoTestAPIURL + "/sso/saml/acs"
 	foundACS := false
 	for _, acs := range spd.AssertionConsumerServices {
 		if acs.Location == wantACS && acs.Binding == saml.HTTPPostBinding {

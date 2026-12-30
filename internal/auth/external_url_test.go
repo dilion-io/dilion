@@ -15,6 +15,7 @@ type publishedURLs struct {
 	link, hook, callback, issuer, saml string
 }
 
+// urlsFor asks for each of them; one that cannot be built is "".
 func urlsFor(t *testing.T, a *api, instance, host string) (out publishedURLs) {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, "http://"+host+"/auth/v1/authorize", nil)
@@ -22,16 +23,14 @@ func urlsFor(t *testing.T, a *api, instance, host string) (out publishedURLs) {
 	r = r.WithContext(ports.ContextWithInstance(r.Context(), instance))
 	rec := httptest.NewRecorder()
 	a.siteMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		link, err := a.actionLink(r, mailSignup, "tok", "signup", "")
-		if err != nil {
-			t.Fatal(err)
+		link, _ := a.actionLink(r, mailSignup, "tok", "signup", "")
+		out.link, _, _ = strings.Cut(link, "?")
+		out.hook = a.hookSiteURL(r)
+		out.callback = a.externalCallbackURL(r)
+		out.issuer, _ = a.issuer(r.Context(), nil)
+		if saml, err := samlSPBaseURL(a.site(r.Context()), sharedSAMLScope); err == nil {
+			out.saml = saml.String()
 		}
-		saml, err := samlSPBaseURL(a.site(r.Context()), sharedSAMLScope)
-		if err != nil {
-			t.Fatal(err)
-		}
-		link, _, _ = strings.Cut(link, "?")
-		out = publishedURLs{link, a.hookSiteURL(r), a.externalCallbackURL(r), issuerURL(a.site(r.Context()), nil), saml.String()}
 	})).ServeHTTP(rec, r)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("%s: %d %s", instance, rec.Code, rec.Body.String())
@@ -45,17 +44,15 @@ func underAPI(base string) publishedURLs {
 
 func TestAPIExternalURL(t *testing.T) {
 	const site, host = "https://app.example", "api.internal"
-	unset := publishedURLs{site + "/auth/v1/verify", site, "https://" + host + "/auth/v1/callback", site + "/auth/v1", site + "/auth/v1/sso/"}
 
 	for name, tc := range map[string]struct {
 		url, host string
 		want      publishedURLs
 	}{
-		"unset changes nothing": {"", host, unset},
-		"set":                   {"https://auth.example/auth/v1", host, underAPI("https://auth.example/auth/v1")},
-		"trailing slash":        {"https://auth.example/auth/v1/", host, underAPI("https://auth.example/auth/v1")},
-		"API at the root":       {"https://auth.example", host, underAPI("https://auth.example")},
-		"the site's host is no longer one of the API's": {"https://auth.example/auth/v1", "app.example", underAPI("https://auth.example/auth/v1")},
+		"set":                              {"https://auth.example/auth/v1", host, underAPI("https://auth.example/auth/v1")},
+		"trailing slash":                   {"https://auth.example/auth/v1/", host, underAPI("https://auth.example/auth/v1")},
+		"API at the root":                  {"https://auth.example", host, underAPI("https://auth.example")},
+		"the site's host is not the API's": {"https://auth.example/auth/v1", "app.example", underAPI("https://auth.example/auth/v1")},
 		// As upstream, only mail follows MAILER_EXTERNAL_HOSTS.
 		"an external host": {"https://auth.example/auth/v1", "alt.example", publishedURLs{
 			"https://alt.example/auth/v1/verify", "https://alt.example/auth/v1", "https://auth.example/auth/v1/callback",
@@ -97,9 +94,8 @@ func TestAPIExternalURLPerInstance(t *testing.T) {
 	withoutSource := newSecurityTestAPI(t, cfg)
 
 	const host = "tenant.example"
-	onSite := func(site string) publishedURLs {
-		return publishedURLs{site + "/auth/v1/verify", site, "https://" + host + "/auth/v1/callback", site + "/auth/v1", site + "/auth/v1/sso/"}
-	}
+	// SITE_URL never stands in, and only the callback can follow the request.
+	none := publishedURLs{callback: "https://" + host + "/auth/v1/callback"}
 	for _, tc := range []struct {
 		name     string
 		api      *api
@@ -107,12 +103,12 @@ func TestAPIExternalURLPerInstance(t *testing.T) {
 		want     publishedURLs
 	}{
 		{"default", withSource, ports.DefaultInstanceID, underAPI(server)},
-		{"instance with its own site", withSource, "site-only", onSite("https://a.example")},
+		{"instance with only a site", withSource, "site-only", none},
 		{"instance with its own API address", withSource, "own-api", underAPI("https://api.b.example/auth/v1")},
 		{"instance with only an API address", withSource, "api-only", underAPI("https://api.c.example/auth/v1")},
-		{"instance without settings", withSource, "unknown", onSite("https://app.example")},
+		{"instance without settings", withSource, "unknown", none},
 		{"default without a source", withoutSource, ports.DefaultInstanceID, underAPI(server)},
-		{"instance without a source", withoutSource, "tenant", onSite("https://app.example")},
+		{"instance without a source", withoutSource, "tenant", none},
 	} {
 		if got := urlsFor(t, tc.api, tc.instance, host); got != tc.want {
 			t.Errorf("%s:\ngot  %+v\nwant %+v", tc.name, got, tc.want)
@@ -138,7 +134,7 @@ func TestAPIExternalURLConfig(t *testing.T) {
 		{"upstream's documented name", map[string]string{"API_EXTERNAL_URL": "https://a.example/auth/v1"}, "https://a.example/auth/v1"},
 		{"gotrue prefix wins over it", map[string]string{"API_EXTERNAL_URL": "https://a.example", "GOTRUE_API_EXTERNAL_URL": "https://b.example"}, "https://b.example"},
 		{"dilion prefix wins over both", map[string]string{"API_EXTERNAL_URL": "https://a.example", "GOTRUE_API_EXTERNAL_URL": "https://b.example", "DILION_AUTH_API_EXTERNAL_URL": "https://c.example"}, "https://c.example"},
-		{"an empty value turns it off", map[string]string{"API_EXTERNAL_URL": "https://a.example", "DILION_AUTH_API_EXTERNAL_URL": ""}, ""},
+		{"no configuration at all", nil, DefaultAPIExternalURL},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for k, v := range tc.env {
@@ -158,5 +154,19 @@ func TestAPIExternalURLConfig(t *testing.T) {
 		if _, err := LoadConfig(); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
+	}
+}
+
+// SITE_URL used to stand in for the address of the API. A deployment that relied
+// on it must learn that at boot, not from the links in its users' mail.
+func TestAPIExternalURLRequiredWithSiteURL(t *testing.T) {
+	t.Setenv("DILION_AUTH_SITE_URL", "https://app.example/")
+	_, err := LoadConfig()
+	if err == nil || !strings.Contains(err.Error(), "API_EXTERNAL_URL") || !strings.Contains(err.Error(), "https://app.example/auth/v1") {
+		t.Fatalf("err = %v, want one naming the variable and the value used so far", err)
+	}
+	t.Setenv("DILION_AUTH_API_EXTERNAL_URL", "https://app.example/auth/v1")
+	if _, err := LoadConfig(); err != nil {
+		t.Fatal(err)
 	}
 }

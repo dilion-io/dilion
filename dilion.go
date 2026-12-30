@@ -352,8 +352,8 @@ func WithWorkerConcurrency(n int) Option {
 // for providers. A platform that serves one workspace per instance already
 // knows each workspace's address; fn returns it, and (nil, nil) keeps the
 // server-wide DILION_AUTH_SITE_URL and URI_ALLOW_LIST. The server-wide
-// DILION_AUTH_API_EXTERNAL_URL is the default instance's only: an instance whose
-// auth API is not at SiteURL + /auth/v1 needs its own APIExternalURL here.
+// DILION_AUTH_API_EXTERNAL_URL is the default instance's only: every other instance
+// needs its own APIExternalURL here to send email links or use SAML.
 //
 //	dilion.WithAuthSettingsSource(func(ctx context.Context, instanceID string) (*dilion.AuthSettings, error) {
 //		ws, err := workspaces.Get(ctx, instanceID)

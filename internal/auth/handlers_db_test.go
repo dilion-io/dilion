@@ -57,6 +57,7 @@ func newTestEnv(t *testing.T) *testEnv {
 // mail turn it back off.
 func testConfig() *Config {
 	cfg := DefaultConfig()
+	cfg.APIExternalURL = "https://app.test/auth/v1"
 	cfg.Mailer.Autoconfirm = true
 	return cfg
 }

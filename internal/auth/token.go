@@ -59,10 +59,8 @@ const (
 	// AlgHS256 is the legacy symmetric algorithm (GOTRUE_JWT_SECRET).
 	AlgHS256 = "HS256"
 
-	// IssuerPathSuffix is appended to SiteURL to build the default OIDC issuer
-	// when neither JWT_ISSUER nor API_EXTERNAL_URL is set. It is where dilion.go
-	// mounts this API.
-	IssuerPathSuffix = "/auth/v1"
+	// APIMountPath is where dilion.go mounts this API.
+	APIMountPath = "/auth/v1"
 )
 
 // reservedClaims cannot be overwritten by Claims.Extra (i.e. by a TokenClaims
@@ -437,7 +435,7 @@ func (s *TokenService) validMethods() []string {
 //
 // The `iss` claim is emitted only when Config.JWT.Issuer is configured, which is
 // upstream's GOTRUE_JWT_ISSUER semantics as documented on JWTConfig. The OIDC
-// discovery document falls back to SiteURL + /auth/v1 when it is unset, so a
+// discovery document falls back to API_EXTERNAL_URL when it is unset, so a
 // deployment that wants a verifiable issuer must set it explicitly.
 func (s *TokenService) Sign(_ context.Context, c ports.Claims) (string, error) {
 	if s.sign == nil && len(s.secret) == 0 {
@@ -647,7 +645,7 @@ func peekHeader(token string) (alg, kid string) {
 
 // issuerURL is the issuer advertised by OIDC discovery: the configured
 // GOTRUE_JWT_ISSUER, or the address of this API. The result never ends in a
-// slash.
+// slash. It is empty for an instance with neither, see api.issuer.
 func issuerURL(cfg *Config, tokens *TokenService) string {
 	if tokens != nil && tokens.issuer != "" {
 		return tokens.issuer
@@ -657,9 +655,17 @@ func issuerURL(cfg *Config, tokens *TokenService) string {
 	}
 	iss := strings.TrimSpace(cfg.JWT.Issuer)
 	if iss == "" {
-		iss = cfg.apiURL()
+		iss = cfg.APIExternalURL
 	}
 	return strings.TrimRight(iss, "/")
+}
+
+// issuer is issuerURL for the request's instance.
+func (a *api) issuer(ctx context.Context, tokens *TokenService) (string, error) {
+	if iss := issuerURL(a.site(ctx), tokens); iss != "" {
+		return iss, nil
+	}
+	return a.apiURL(ctx)
 }
 
 // audienceString flattens the `aud` claim, which JWT allows to be either a

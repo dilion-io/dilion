@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/dilion-io/dilion/ports"
 )
 
 // ---- registry --------------------------------------------------------------
@@ -321,15 +323,19 @@ func TestCustomProviderClaimsMapping(t *testing.T) {
 	}
 }
 
+// An instance without an API address of its own gets the callback on the host its
+// request came to, the same at authorize and at the token exchange.
 func TestExternalCallbackURLDerivation(t *testing.T) {
 	a := testAPI(t, nil)
-	req := httptest.NewRequest(http.MethodGet, "https://api.test/auth/v1/authorize?provider=x", nil)
-	if got := a.externalCallbackURL(req); got != "https://api.test/auth/v1/callback" {
-		t.Errorf("callback URL = %q", got)
-	}
-	req2 := httptest.NewRequest(http.MethodGet, "https://api.test/auth/v1/callback?code=c", nil)
-	if got := a.externalCallbackURL(req2); got != "https://api.test/auth/v1/callback" {
-		t.Errorf("callback URL (from callback) = %q", got)
+	for _, path := range []string{"authorize?provider=x", "callback?code=c"} {
+		req := httptest.NewRequest(http.MethodGet, "https://api.test/auth/v1/"+path, nil)
+		if got := a.externalCallbackURL(req); got != "https://app.test/auth/v1/callback" {
+			t.Errorf("%s: callback URL = %q, want it under API_EXTERNAL_URL", path, got)
+		}
+		req = req.WithContext(ports.ContextWithInstance(req.Context(), "tenant"))
+		if got := a.externalCallbackURL(req); got != "https://api.test/auth/v1/callback" {
+			t.Errorf("%s: callback URL of an instance without an address = %q", path, got)
+		}
 	}
 }
 

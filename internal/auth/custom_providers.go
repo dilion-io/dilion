@@ -98,31 +98,22 @@ type customRuntimeProvider struct {
 	pkceVerifier string
 }
 
-// redirectURISetter is implemented by providers whose redirect URI is not known
-// until request time (custom providers have no per-provider redirect column, so
-// it is derived from the incoming request's own host — see externalCallbackURL).
-// The authorize and callback handlers apply it through applyRequestRedirectURI,
-// and both must, because the token exchange has to present the SAME
-// redirect_uri the authorization request did.
-type redirectURISetter interface {
-	setRedirectURI(uri string)
-}
-
-// setRedirectURI fills the redirect URI when none is configured. A code-defined
-// provider may carry an explicit one, which must not be overwritten by the
-// derived value.
-func (p *customRuntimeProvider) setRedirectURI(uri string) {
-	if p.oauth.RedirectURL == "" {
-		p.oauth.RedirectURL = uri
-	}
-}
-
-// applyRequestRedirectURI gives a provider that derives its redirect URI the
-// one this request implies. Built-in providers carry a configured redirect URI
-// and do not implement redirectURISetter.
+// applyRequestRedirectURI sets the redirect URI of a provider that has none
+// configured. The authorize and callback handlers must both call it, because the
+// token exchange has to present the SAME redirect_uri the authorization request
+// did. Built-in providers carry a configured one.
+//
+// A stored provider's callback is this API's address, as upstream. A provider
+// defined in code keeps the host of the request, so that one definition serves
+// every host the embedder has (ports.OIDCProvider.RedirectURI).
 func (a *api) applyRequestRedirectURI(p externalProvider, r *http.Request) {
-	if s, ok := p.(redirectURISetter); ok {
-		s.setRedirectURI(a.externalCallbackURL(r))
+	c, ok := p.(*customRuntimeProvider)
+	switch {
+	case !ok || c.oauth.RedirectURL != "":
+	case c.trusted:
+		c.oauth.RedirectURL = requestCallbackURL(r)
+	default:
+		c.oauth.RedirectURL = a.externalCallbackURL(r)
 	}
 }
 
@@ -368,15 +359,20 @@ func (p *customRuntimeProvider) claimsToUserData(raw map[string]any) *userProvid
 	return data
 }
 
-// externalCallbackURL is the absolute /callback URL of a custom provider, which
-// has no configured redirect URI: under APIExternalURL as upstream, or without one
-// on the host the request arrived on. The redirect_uri sent at /authorize and at
-// the token exchange are identical because both resolve to the same last path
-// segment ("callback") under the request's mount.
+// externalCallbackURL is the absolute /callback URL of a stored custom provider:
+// under APIExternalURL as upstream, or, for an instance without one, on the host
+// the request arrived on.
 func (a *api) externalCallbackURL(r *http.Request) string {
 	if base := a.site(r.Context()).APIExternalURL; base != "" {
 		return base + "/callback"
 	}
+	return requestCallbackURL(r)
+}
+
+// requestCallbackURL is /callback on the host the request arrived on. It is the
+// same at /authorize and at the token exchange because both resolve to the same
+// last path segment ("callback") under the request's mount.
+func requestCallbackURL(r *http.Request) string {
 	scheme := "https"
 	if r.TLS == nil {
 		if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {

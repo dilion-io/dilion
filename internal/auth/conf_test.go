@@ -65,9 +65,9 @@ func TestDefaultConfig(t *testing.T) {
 	if c.Mailer.OTPExp != 3600 || c.Mailer.OTPLength != 6 {
 		t.Errorf("Mailer OTP = %d/%d, want 3600/6", c.Mailer.OTPExp, c.Mailer.OTPLength)
 	}
-	// Empty is "the /verify of this API" (urlPathFor), which depends on APIExternalURL.
-	if c.Mailer.URLPaths != (EmailContentConfig{}) || c.APIExternalURL != "" {
-		t.Errorf("URLPaths = %+v, APIExternalURL = %q, want both unset", c.Mailer.URLPaths, c.APIExternalURL)
+	// Empty is the /verify of this API (urlPathFor).
+	if c.Mailer.URLPaths != (EmailContentConfig{}) {
+		t.Errorf("URLPaths = %+v, want unset", c.Mailer.URLPaths)
 	}
 	if c.Mailer.MaxFrequency != time.Minute {
 		t.Errorf("Mailer.MaxFrequency = %v, want 1m", c.Mailer.MaxFrequency)
@@ -107,6 +107,7 @@ func TestDefaultConfig(t *testing.T) {
 
 func TestLoadConfigFromEnv(t *testing.T) {
 	t.Setenv("DILION_AUTH_SITE_URL", "https://app.example.com")
+	t.Setenv("DILION_AUTH_API_EXTERNAL_URL", "https://api.example.com/auth/v1")
 	t.Setenv("DILION_AUTH_URI_ALLOW_LIST", "https://app.example.com/**,myapp://callback")
 	t.Setenv("DILION_AUTH_JWT_EXP", "900")
 	t.Setenv("DILION_AUTH_DISABLE_SIGNUP", "true")
@@ -165,6 +166,7 @@ func TestLoadConfigFromEnv(t *testing.T) {
 // name wins when both are set.
 func TestLoadConfigLegacyEnvFallback(t *testing.T) {
 	t.Setenv("GOTRUE_SITE_URL", "https://legacy.example.com")
+	t.Setenv("API_EXTERNAL_URL", "https://api.example.com/auth/v1")
 	t.Setenv("GOTRUE_JWT_EXP", "1200")
 	t.Setenv("GOTRUE_MAILER_AUTOCONFIRM", "false")
 
@@ -261,7 +263,7 @@ func TestPasswordRequiredCharactersParsing(t *testing.T) {
 }
 
 func TestIsRedirectAllowed(t *testing.T) {
-	c := DefaultConfig()
+	c := testConfig()
 	c.SiteURL = "https://app.example.com"
 	c.URIAllowList = []string{
 		"https://*.example.com/callback",

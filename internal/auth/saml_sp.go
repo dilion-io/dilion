@@ -30,10 +30,9 @@ package auth
 // # The external URL
 //
 // As upstream, the SP's EntityID / ACS / metadata URLs derive from
-// API_EXTERNAL_URL. Without one (upstream requires it) they derive from SITE_URL
-// + "/auth/v1", where dilion.go mounts this surface:
+// API_EXTERNAL_URL:
 //
-//	SITE_URL=https://api.example.com
+//	API_EXTERNAL_URL=https://api.example.com/auth/v1
 //	  EntityID / metadata: https://api.example.com/auth/v1/sso/saml/metadata
 //	  ACS:                 https://api.example.com/auth/v1/sso/saml/acs
 //
@@ -41,8 +40,7 @@ package auth
 // …/auth/v1/sso/<provider id>/saml/{metadata,acs} — and therefore its own
 // EntityID, so two connections to one IdP tenant do not collide there.
 //
-// A deployment whose /auth/v1 lives on a different host than SITE_URL sets
-// API_EXTERNAL_URL. Doing so changes the EntityID registered with every IdP.
+// Changing it changes the EntityID registered with every IdP.
 
 import (
 	"context"
@@ -72,13 +70,13 @@ const samlSPPathSuffix = "sso/"
 // unscoped /sso/saml endpoints.
 const sharedSAMLScope = ""
 
-// samlSPBaseURL is Config.apiURL as a *url.URL with the "sso/" suffix, i.e.
+// samlSPBaseURL is Config.APIExternalURL as a *url.URL with the "sso/" suffix, i.e.
 // upstream's `u.Path += "sso/"`, followed by the provider id of a dedicated
 // scope.
 func samlSPBaseURL(cfg *Config, scope string) (*url.URL, error) {
-	u, err := url.ParseRequestURI(cfg.apiURL())
+	u, err := url.ParseRequestURI(cfg.APIExternalURL)
 	if err != nil {
-		return nil, fmt.Errorf("auth: SAML external URL is not usable, check SITE_URL: %w", err)
+		return nil, fmt.Errorf("auth: SAML external URL is not usable, check API_EXTERNAL_URL: %w", err)
 	}
 	if !strings.HasSuffix(u.Path, "/") {
 		u.Path += "/"

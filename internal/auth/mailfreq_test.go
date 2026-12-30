@@ -16,12 +16,9 @@ func TestMailerURLPathDefaults(t *testing.T) {
 		mailInvite, mailSignup, mailRecovery, mailMagicLink,
 		mailEmailChange, mailEmailChangeCurrent, mailEmailChangeNew,
 	} {
-		if got := a.urlPathFor(t.Context(), actionType); got != DefaultMailerURLPath {
-			t.Errorf("urlPathFor(%q) = %q, want %q", actionType, got, DefaultMailerURLPath)
+		if got := a.urlPathFor(t.Context(), actionType); got != "/auth/v1/verify" {
+			t.Errorf("urlPathFor(%q) = %q, want /auth/v1/verify", actionType, got)
 		}
-	}
-	if DefaultMailerURLPath != "/auth/v1/verify" {
-		t.Errorf("DefaultMailerURLPath = %q, want /auth/v1/verify", DefaultMailerURLPath)
 	}
 
 	// An explicit configuration still wins, so a deployment that proxies
@@ -44,8 +41,8 @@ func TestMailerURLPathEnvOverride(t *testing.T) {
 	if cfg.Mailer.URLPaths.Confirmation != "/verify" {
 		t.Errorf("confirmation path = %q, want the env override /verify", cfg.Mailer.URLPaths.Confirmation)
 	}
-	if got := newSecurityTestAPI(t, cfg).urlPathFor(t.Context(), mailRecovery); got != DefaultMailerURLPath {
-		t.Errorf("recovery path = %q, want the default %q", got, DefaultMailerURLPath)
+	if got := newSecurityTestAPI(t, cfg).urlPathFor(t.Context(), mailRecovery); got != "/auth/v1/verify" {
+		t.Errorf("recovery path = %q, want the default /auth/v1/verify", got)
 	}
 }
 

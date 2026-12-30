@@ -58,7 +58,7 @@ func TestSAMLDedicatedScope(t *testing.T) {
 	env.scope = provider.ID
 	scoped := env.spMetadata(t)
 
-	base := ssoTestSiteURL + "/auth/v1/sso/" + provider.ID + "/saml/"
+	base := ssoTestAPIURL + "/sso/" + provider.ID + "/saml/"
 	if scoped.EntityID != base+"metadata" {
 		t.Errorf("EntityID = %q, want %q", scoped.EntityID, base+"metadata")
 	}
@@ -181,12 +181,12 @@ func TestSAMLCertificateHost(t *testing.T) {
 		after.cert.DNSNames[0] != "_samlsp.auth.example.com" {
 		t.Errorf("CN = %q, DNS = %v, want auth.example.com", got, after.cert.DNSNames)
 	}
-	// Only the certificate moves; the SP's URLs stay on SITE_URL.
+	// Only the certificate moves; the SP's URLs stay on API_EXTERNAL_URL.
 	sp, err := a.newSAMLServiceProvider(ctx, nil, true, sharedSAMLScope)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := sp.AcsURL.String(); got != ssoTestSiteURL+"/auth/v1/sso/saml/acs" {
+	if got := sp.AcsURL.String(); got != ssoTestAPIURL+"/sso/saml/acs" {
 		t.Errorf("ACS = %q", got)
 	}
 

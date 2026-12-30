@@ -18,7 +18,8 @@ kubectl create secret generic dilion \
 helm install dilion ./charts/dilion \
   --set secrets.existingSecret=dilion \
   --set config.DILION_TRUSTED_PROXIES=10.0.0.0/8 \
-  --set config.DILION_AUTH_SITE_URL=https://app.example.com
+  --set config.DILION_AUTH_SITE_URL=https://app.example.com \
+  --set config.DILION_AUTH_API_EXTERNAL_URL=https://auth.example.com/auth/v1
 ```
 
 `DILION_MASTER_KEY`는 저장된 개인정보의 KEK입니다. 잃어버리면 그 데이터를 복호화할

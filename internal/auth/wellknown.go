@@ -81,8 +81,8 @@ var oidcClaimsSupported = []string{
 //     instead of upstream's hard-coded
 //     ["RS256","HS256","ES256","ES384","ES512"] (upstream carries a TODO to do
 //     the same).
-//   - The issuer falls back to API_EXTERNAL_URL, or SiteURL + /auth/v1, when
-//     JWT_ISSUER is unset; upstream's is empty. Note that access tokens only carry
+//   - The issuer falls back to API_EXTERNAL_URL when JWT_ISSUER is unset;
+//     upstream's is empty. Note that access tokens only carry
 //     an `iss` claim when JWT_ISSUER is configured (upstream's
 //     GOTRUE_JWT_ISSUER semantics, see JWTConfig.Issuer): a deployment whose
 //     relying parties validate `iss` must set it explicitly.
@@ -96,7 +96,10 @@ var oidcClaimsSupported = []string{
 // dynamic client registration can actually be used, and so does this.
 func (a *api) wellKnownOpenID(w http.ResponseWriter, r *http.Request) error {
 	ts, _ := a.tokensFor(r.Context()) // nil on an unconfigured mount: defaults below
-	issuer := issuerURL(a.site(r.Context()), ts)
+	issuer, err := a.issuer(r.Context(), ts)
+	if err != nil {
+		return err
+	}
 
 	resp := OpenIDConfigurationResponse{
 		Issuer:                issuer,

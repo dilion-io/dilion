@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -375,6 +377,14 @@ func TestHookMetadataCarriesInstance(t *testing.T) {
 	cfg.Hooks.SendEmail = HookEndpointConfig{Enabled: true, URI: srv.URL, Secrets: []string{testHookSecret}}
 	env := newTestEnvWithConfig(t, cfg)
 	applyHookMigrations(t, env.pool)
+	router := chi.NewRouter()
+	Register(router, Deps{
+		Pool: env.pool, Tokens: env.tokens, Mailer: env.mailer, Config: cfg,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Settings: func(_ context.Context, id string) (*ports.AuthSettings, error) {
+			return &ports.AuthSettings{APIExternalURL: "https://" + id + ".test/auth/v1"}, nil
+		},
+	})
 
 	signup := func(email, instance string) {
 		t.Helper()
@@ -385,7 +395,7 @@ func TestHookMetadataCarriesInstance(t *testing.T) {
 			req = req.WithContext(ports.ContextWithInstance(req.Context(), instance))
 		}
 		rec := httptest.NewRecorder()
-		env.router.ServeHTTP(rec, req)
+		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("signup %s: status = %d; body = %s", email, rec.Code, rec.Body.String())
 		}

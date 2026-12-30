@@ -64,7 +64,7 @@ func (a *api) site(ctx context.Context) *Config {
 
 // serverSite is what an instance gets from the server's own configuration.
 func (a *api) serverSite(instanceID string) *Config {
-	if a.cfg.APIExternalURL == "" || instanceID == ports.DefaultInstanceID {
+	if instanceID == ports.DefaultInstanceID {
 		return a.cfg
 	}
 	out := *a.cfg
@@ -142,16 +142,12 @@ func parseAPIExternalURL(raw string) (string, error) {
 	return raw, nil
 }
 
-// apiURL is the address this API is published at, without a trailing slash.
-func (c *Config) apiURL() string {
-	site := DefaultSiteURL
-	if c != nil {
-		if c.APIExternalURL != "" {
-			return c.APIExternalURL
-		}
-		if s := strings.TrimSpace(c.SiteURL); s != "" {
-			site = s
-		}
+// apiURL is the address this API is published at for the request's instance,
+// without a trailing slash. Only an instance other than the default can lack one.
+func (a *api) apiURL(ctx context.Context) (string, error) {
+	if u := a.site(ctx).APIExternalURL; u != "" {
+		return u, nil
 	}
-	return strings.TrimRight(site, "/") + IssuerPathSuffix
+	return "", internalServerError("The public address of this API is not configured").withInternal(
+		fmt.Errorf("instance %q has no APIExternalURL; return one from WithAuthSettingsSource", ports.InstanceFromContext(ctx)))
 }

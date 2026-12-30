@@ -331,8 +331,8 @@ type ProviderSource func(ctx context.Context, instanceID, name string) (*OIDCPro
 // server-wide value.
 type AuthSettings struct {
 	// SiteURL replaces DILION_AUTH_SITE_URL: the default redirect target, the
-	// base of email links and of the OAuth consent page, and the fallback
-	// passkey origin and TOTP issuer.
+	// base of the OAuth consent page, and the fallback passkey origin and TOTP
+	// issuer.
 	SiteURL string
 	// URIAllowList replaces DILION_AUTH_URI_ALLOW_LIST: the redirect targets
 	// besides SiteURL, as globs. nil keeps the server's list; an empty,
@@ -340,9 +340,9 @@ type AuthSettings struct {
 	URIAllowList []string
 	// APIExternalURL is this instance's DILION_AUTH_API_EXTERNAL_URL: the public
 	// address of its auth API, mount path included
-	// (https://tenant.example.com/auth/v1). Empty keeps the server's value for
-	// the default instance only. That one address cannot serve the others, whose
-	// URLs are then built from SiteURL and the request, as without the setting.
+	// (https://tenant.example.com/auth/v1). Email links, SAML and OIDC discovery
+	// need it. Empty keeps the server's value for the default instance only: that
+	// one address cannot serve the others, whose requests needing it then fail.
 	APIExternalURL string
 }
 

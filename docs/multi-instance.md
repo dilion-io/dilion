@@ -20,26 +20,28 @@
 ## 인증 API의 주소
 
 `DILION_AUTH_API_EXTERNAL_URL`은 **default instance에만** 적용됩니다. 주소 하나로는 요청이 어느
-instance의 것인지 알 수 없기 때문입니다. 인증 API가 `SiteURL + /auth/v1`이 아닌 곳에 있는
-instance는 `WithAuthSettingsSource`에서 자기 주소를 돌려주세요.
+instance의 것인지 알 수 없기 때문입니다. 나머지 instance는 `WithAuthSettingsSource`에서 자기
+주소를 돌려주어야 합니다.
 
 ```go
 &dilion.AuthSettings{
-	SiteURL:        "https://a.example.com",
-	APIExternalURL: "https://api.a.example.com/auth/v1", // /auth/v1까지 포함
+	SiteURL:        "https://a.example.com",             // 앱 주소
+	APIExternalURL: "https://api.a.example.com/auth/v1", // 인증 API 주소, /auth/v1까지 포함
 }
 ```
 
-| 만드는 주소 | `APIExternalURL`이 있을 때 | 없을 때 |
+| 만드는 주소 | 값 | `APIExternalURL`이 없는 instance |
 | --- | --- | --- |
-| 메일 링크 | 그 주소 + `/verify` | `SiteURL` + `/auth/v1/verify` |
-| `send_email` 훅의 `site_url` | 그 주소 | `SiteURL` |
-| 커스텀·코드 정의 provider의 콜백 | 그 주소 + `/callback` | 요청이 들어온 호스트의 `/callback` |
-| SAML EntityID와 ACS | 그 주소 아래 | `SiteURL` + `/auth/v1` 아래 |
-| OIDC issuer (`JWT` issuer가 없을 때) | 그 주소 | `SiteURL` + `/auth/v1` |
+| 메일 링크 | `APIExternalURL` + `/verify` | 500, 메일을 보내지 않음 |
+| `send_email` 훅의 `site_url` | `APIExternalURL` | 재인증 메일만 빈 값으로 호출 |
+| SAML EntityID와 ACS | `APIExternalURL` 아래 | 500 |
+| OIDC issuer (JWT issuer가 없을 때) | `APIExternalURL` | 500 |
+| 저장된 커스텀 provider의 콜백 | `APIExternalURL` + `/callback` | 요청이 들어온 호스트의 `/callback` |
 
-이미 운영 중인 instance에 값을 넣으면 SAML EntityID와 provider 콜백이 바뀔 수 있습니다. 먼저 IdP
-쪽 등록을 확인하세요.
+코드로 정의한 provider(`WithProviderSource`)의 콜백은 이 값과 관계없이 요청이 들어온 호스트를
+따릅니다.
+
+값을 바꾸면 SAML EntityID와 provider 콜백도 바뀌므로, 먼저 IdP 쪽 등록을 확인하세요.
 
 ## PgBouncer
 

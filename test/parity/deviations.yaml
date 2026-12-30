@@ -246,7 +246,7 @@ deviations:
     endpoint: POST /auth/v1/oauth/token
     aspect: jwt-claim
     field: iss
-    dilion: "emits a resolved issuer (SiteURL+/auth/v1 fallback)"
+    dilion: "emits a resolved issuer (API_EXTERNAL_URL fallback)"
     upstream: "emits config.JWT.Issuer, which may be empty"
     reason: Dilion never emits an empty issuer; twin via a shared JWT_ISSUER.
     source: internal/auth/oauthserver_token.go:558

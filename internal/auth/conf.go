@@ -47,6 +47,10 @@ const (
 	// the zero-config developer path works.
 	DefaultSiteURL = "http://localhost:5173"
 
+	// DefaultAPIExternalURL goes with DefaultSiteURL: where a server started
+	// without any configuration answers.
+	DefaultAPIExternalURL = "http://localhost:8787" + APIMountPath
+
 	// DefaultJWTExp mirrors GOTRUE_JWT_EXP (seconds).
 	DefaultJWTExp = 3600
 
@@ -65,15 +69,6 @@ const (
 
 	// DefaultSMSTemplate is upstream's fallback GOTRUE_SMS_TEMPLATE.
 	DefaultSMSTemplate = "Your code is {{ .Code }}"
-
-	// DefaultMailerURLPath is the URL path every emailed action link is built
-	// on top of (GOTRUE_MAILER_URLPATHS_*).
-	//
-	// DEVIATION: upstream's default is "/verify" because its API owns the root
-	// of its host. Dilion mounts the compatible surface under /auth/v1, so the
-	// default carries that prefix; the env overrides still work. With
-	// APIExternalURL set the default is that URL + "/verify" instead.
-	DefaultMailerURLPath = "/auth/v1/verify"
 
 	// DefaultCaptchaTimeout mirrors upstream's captcha verifier default: the
 	// HTTP timeout of one hcaptcha/turnstile siteverify call.
@@ -261,8 +256,8 @@ type MailerConfig struct {
 	OTPLength int `json:"otp_length"`
 	// Subjects mirrors GOTRUE_MAILER_SUBJECTS_*.
 	Subjects EmailContentConfig `json:"subjects"`
-	// URLPaths mirrors GOTRUE_MAILER_URLPATHS_*. An empty one is the default,
-	// see DefaultMailerURLPath.
+	// URLPaths mirrors GOTRUE_MAILER_URLPATHS_*. An empty one is the /verify of
+	// APIExternalURL.
 	URLPaths EmailContentConfig `json:"url_paths"`
 	// ExternalHosts mirrors GOTRUE_MAILER_EXTERNAL_HOSTS: extra Host values the
 	// API answers on, used to build absolute links in emails.
@@ -644,8 +639,9 @@ type Config struct {
 	// APIExternalURL mirrors API_EXTERNAL_URL: the public address of this API,
 	// mount path included (https://auth.example.com/auth/v1), used as is. Email
 	// links, the send_email hook's site_url, custom providers' callback, the SAML
-	// SP URLs and the default OIDC issuer are built on it. Unlike upstream it is
-	// optional: empty builds them on SiteURL and the request.
+	// SP URLs and the default OIDC issuer are built on it. As upstream it is
+	// required, except that a server with the default SiteURL has
+	// DefaultAPIExternalURL.
 	//
 	// It names one address, so it applies to the default instance only; other
 	// instances have ports.AuthSettings.APIExternalURL.
@@ -975,6 +971,13 @@ func (c *Config) Validate() error {
 	var err error
 	if c.APIExternalURL, err = parseAPIExternalURL(c.APIExternalURL); err != nil {
 		return err
+	}
+	if c.APIExternalURL == "" {
+		if c.SiteURL != DefaultSiteURL {
+			return fmt.Errorf("auth: API_EXTERNAL_URL is required along with SITE_URL: the public address of this API, %s included. "+
+				"Up to v0.0.9 it was taken to be %s%s", APIMountPath, strings.TrimRight(c.SiteURL, "/"), APIMountPath)
+		}
+		c.APIExternalURL = DefaultAPIExternalURL
 	}
 	if c.JWT.Exp <= 0 {
 		c.JWT.Exp = DefaultJWTExp

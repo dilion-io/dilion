@@ -106,12 +106,12 @@ func (a *api) subjectFor(actionType, otp string) string {
 // magiclink through the RECOVERY path (templatemailer.GetEmailActionLink), which
 // is reproduced here.
 //
-// The fallback is the /verify of this API: under the path of APIExternalURL, or
-// DefaultMailerURLPath. Upstream's bare "/verify" would be a dead link there.
+// The fallback is the /verify under APIExternalURL. Upstream's is a bare "/verify"
+// at the root of the host, a dead link when the API is mounted below it.
 // GOTRUE_MAILER_URLPATHS_* still overrides, resolved against the host as upstream.
 func (a *api) urlPathFor(ctx context.Context, actionType string) string {
-	fallback := DefaultMailerURLPath
-	if base, err := url.Parse(a.site(ctx).APIExternalURL); err == nil && base.Host != "" {
+	fallback := "/verify"
+	if base, err := url.Parse(a.site(ctx).APIExternalURL); err == nil {
 		fallback = base.EscapedPath() + "/verify"
 	}
 	p := a.cfg.Mailer.URLPaths
@@ -185,24 +185,17 @@ func orDefault(v, def string) string {
 // externalHost is upstream's getExternalHost: the absolute base a link in an
 // email resolves against.
 //
-// It is APIExternalURL, or SiteURL without one. The request's own Host is used
-// instead when it is one of Mailer.ExternalHosts (or, without APIExternalURL, the
-// SiteURL host) — anything else could be a forged header planting an attacker's
-// domain into a confirmation link.
-func (a *api) externalHost(r *http.Request) *url.URL {
-	cfg := a.site(r.Context())
-	site, err := url.Parse(cfg.SiteURL)
-	if err != nil || site.Host == "" {
-		site = &url.URL{Scheme: "http", Host: "localhost"}
+// It is APIExternalURL, on the request's own Host when that is one of
+// Mailer.ExternalHosts — any other could be a forged header planting an
+// attacker's domain into a confirmation link.
+func (a *api) externalHost(r *http.Request) (*url.URL, error) {
+	raw, err := a.apiURL(r.Context())
+	if err != nil {
+		return nil, err
 	}
-	if cfg.APIExternalURL != "" {
-		if site, err = url.Parse(cfg.APIExternalURL); err != nil { // validated already
-			site = &url.URL{Scheme: "http", Host: "localhost"}
-		}
-	}
-	host := r.Host
-	if host == "" {
-		return site
+	base, err := url.Parse(raw)
+	if err != nil {
+		return nil, err
 	}
 	scheme := "https"
 	if r.TLS == nil {
@@ -211,18 +204,13 @@ func (a *api) externalHost(r *http.Request) *url.URL {
 	if fw := r.Header.Get("X-Forwarded-Proto"); fw != "" {
 		scheme = fw
 	}
-	candidate := &url.URL{Scheme: scheme, Host: host}
-	if cfg.APIExternalURL != "" {
-		candidate.Path, candidate.RawPath = site.Path, site.RawPath
-	} else if strings.EqualFold(host, site.Host) {
-		return candidate
-	}
 	for _, allowed := range a.cfg.Mailer.ExternalHosts {
-		if strings.EqualFold(strings.TrimSpace(allowed), host) {
-			return candidate
+		if allowed = strings.TrimSpace(allowed); allowed != "" && strings.EqualFold(allowed, r.Host) {
+			base.Scheme, base.Host = scheme, r.Host
+			break
 		}
 	}
-	return site
+	return base, nil
 }
 
 // actionLinkPath is upstream's templatemailer.getPath: the configured URL path
@@ -258,17 +246,22 @@ func (a *api) actionLink(r *http.Request, actionType, token, linkType, redirectT
 	if err != nil {
 		return "", err
 	}
-	return a.externalHost(r).ResolveReference(p).String(), nil
+	base, err := a.externalHost(r)
+	if err != nil {
+		return "", err
+	}
+	return base.ResolveReference(p).String(), nil
 }
 
-// hookSiteURL is the send_email hook's email_data.site_url. Upstream sends its
-// API_EXTERNAL_URL, to which receivers append "/verify"; so does Dilion once it
-// has one. Without it the member stays what it always was here, SiteURL.
+// hookSiteURL is the send_email hook's email_data.site_url: despite its name
+// the address of this API, as upstream. An instance without one gets no mail
+// with a link; a reauthentication mail has only a code, and leaves this empty.
 func (a *api) hookSiteURL(r *http.Request) string {
-	if cfg := a.site(r.Context()); cfg.APIExternalURL == "" {
-		return cfg.SiteURL
+	base, err := a.externalHost(r)
+	if err != nil {
+		return ""
 	}
-	return a.externalHost(r).String()
+	return base.String()
 }
 
 // referrerFor is upstream's utilities.GetReferrer: the caller's redirect_to when
