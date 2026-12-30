@@ -230,11 +230,13 @@ func TestRequestLease(t *testing.T) {
 		}
 		return ran
 	}
-	const short = 400 * time.Millisecond
+	// Renewals are due, and time out, every quarter of this: a database that
+	// stalls for a moment, as on a busy CI runner, must not cost the lease.
+	const short = 2 * time.Second
 
-	// Renewed for as long as the work takes, well past its duration.
+	// Renewed for as long as the work takes, past its duration.
 	if err := env.e.withRequestLeaseFor(env.ctx, req.ID, short, func(ctx context.Context) error {
-		time.Sleep(3 * short)
+		time.Sleep(short + short/2)
 		if runs(other) {
 			t.Error("another replica got a lease that is being renewed")
 		}

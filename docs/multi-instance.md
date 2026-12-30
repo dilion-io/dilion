@@ -19,9 +19,39 @@
 
 ## PgBouncer
 
-transaction 모드에서 동작합니다. 1.21 이상에서 `max_prepared_statements`를 켜거나, pgx의
-`default_query_exec_mode`를 `exec`로 바꾸세요. **마이그레이션만은 PostgreSQL에 직접
-연결하세요.** 동시 실행을 막는 잠금이 세션 단위입니다.
+`DILION_DSN`에 transaction 모드 주소를 그대로 쓸 수 있습니다. prepared statement 때문에 다음 중
+하나가 필요하며, 둘 다 없으면 서버는 뜨지만 요청이 실패합니다.
+
+- PgBouncer 1.21 이상에서 `max_prepared_statements`를 켭니다(예: 200).
+- DSN에 `default_query_exec_mode=cache_describe`를 붙입니다. `exec`와 `simple_protocol`은
+  JSON 인자를 인코딩하지 못하므로 쓰지 마세요.
+
+### 마이그레이션 연결
+
+서버가 시작할 때 실행하는 마이그레이션도 transaction 모드로 동작합니다. 그래도 직접
+연결하려면 `DILION_MIGRATION_DSN`(임베더는 instance별로 정하는 `WithMigrationDSN`)을
+지정하세요. 마이그레이션 동안만 연결하며, 지정하지 않으면 `DILION_DSN`을 씁니다. 풀러의 쿼리
+시간 제한을 피하거나, 서버 역할에서 스키마 변경 권한을 뺄 때 유용합니다.
+
+- 두 DSN은 같은 데이터베이스를 가리켜야 합니다.
+- 역할이 다르면 테이블은 마이그레이션 역할의 소유가 됩니다. 첫 마이그레이션 전에 아래를
+  실행하면 이후 버전이 추가할 테이블에도 적용됩니다. 테이블에 RLS가 켜져 있어 서버 역할에는
+  `bypassrls`도 필요합니다.
+
+  ```sql
+  -- migrator: 마이그레이션 역할, app: 서버 역할
+  alter role app bypassrls;
+  alter default privileges for role migrator grant usage on schemas to app;
+  alter default privileges for role migrator grant select, insert, update, delete on tables to app;
+  alter default privileges for role migrator grant usage, select on sequences to app;
+  ```
+
+  이미 있는 테이블에는 적용되지 않으므로, 운영 중인 DB라면 기존 스키마·테이블·시퀀스에도
+  같은 권한을 주세요.
+
+v0.0.7 이하는 마이그레이션 잠금이 세션 단위라 PgBouncer를 거치면 잠금이 서버 연결에 남을 수
+있습니다. 업그레이드한 서버가 시작 중에 멈춰 있으면 PgBouncer 관리 콘솔에서 `RECONNECT`를
+실행해 남은 잠금을 푸세요.
 
 ## 백그라운드 작업의 주기
 
@@ -50,7 +80,7 @@ instance마다 도는 poller는 없습니다. 공용 스케줄러가 방문할 �
 | webhook·커넥터 전달 | 작업 행의 `running` 상태와 시도 번호 | 10분 뒤 재시도 |
 | 동의 재확인 알림 | 트랜잭션 잠금 후 재확인 | 롤백되어 다음 방문에 실행 |
 | 보존 기간·인증 정리 | `for update skip locked`, 멱등 삭제 | 다음 방문에 실행 |
-| 마이그레이션 | 세션 advisory lock | 연결이 끊기면 해제 |
+| 마이그레이션 | 파일마다 트랜잭션 advisory lock | 롤백되어 다음 시작 때 실행 |
 
 - 전달은 **최소 한 번**입니다. 응답을 받은 뒤 기록하기 전에 죽으면 다시 보냅니다. 받는 쪽은
   `Idempotency-Key` 헤더(커넥터는 `TaskID`)로 중복을 걸러야 합니다. 커넥터 호출은 8분이

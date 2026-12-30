@@ -8,9 +8,11 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dilion-io/dilion/ports"
@@ -239,5 +241,73 @@ func TestMigrateEmbedded(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("0001_core.sql recorded %d times, want 1", n)
+	}
+}
+
+// Replicas boot together. The lock is dropped between files, so each run must
+// notice what the others applied meanwhile.
+func TestMigrateConcurrentRunsApplyEachFileOnce(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	schema := throwawaySchema(t, pool)
+	if _, err := pool.Exec(ctx, "create table "+schema+".applied (seq bigserial primary key, name text not null)"); err != nil {
+		t.Fatalf("create applied: %v", err)
+	}
+	want := []string{"1.sql", "2.sql", "3.sql", "4.sql", "5.sql"}
+	fsys := orderedFS(schema, want...)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if err := migrateFS(ctx, pool, fsys, schema+".schema_migrations", nil); err != nil {
+				t.Errorf("migrate: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if got := appliedOrder(t, pool, schema); !reflect.DeepEqual(got, want) {
+		t.Fatalf("applied = %v, want %v", got, want)
+	}
+}
+
+// A session-level lock outlives its transaction; behind a transaction-pooling
+// proxy it would stay on a server connection the runner no longer reaches.
+func TestMigrateLockEndsWithTransaction(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	held := func() (n int) {
+		t.Helper()
+		// A bigint key is split over classid (high half) and objid (low half).
+		if err := conn.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory'
+			and database = (select oid from pg_database where datname = current_database())
+			and (classid::bigint << 32 | objid::bigint) = $1`, advisoryLockKey).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	single, err := pgxpool.NewWithConfig(ctx, func() *pgxpool.Config {
+		c := pool.Config()
+		c.MaxConns = 1
+		return c
+	}())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer single.Close()
+	if err := locked(ctx, single, func(pgx.Tx) error {
+		if held() != 1 {
+			t.Error("the lock is not held inside the transaction")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if held() != 0 {
+		t.Error("the lock outlived its transaction")
 	}
 }

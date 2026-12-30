@@ -27,7 +27,7 @@ replicaCount: 2
 # Either name an existing Secret, or let the chart create one from the inline
 # values. Env var names are the Secret's keys, so an existing Secret must use
 # them verbatim: DILION_DSN, DILION_MASTER_KEY, DILION_JWT_SECRET and, if used,
-# DILION_AUTH_JWT_KEYS, DILION_AUTH_OPAQUE_MASTER_KEY, ... Every key of the
+# DILION_MIGRATION_DSN, DILION_AUTH_JWT_KEYS, DILION_AUTH_OPAQUE_MASTER_KEY, ... Every key of the
 # Secret becomes an env var.
 secrets:
   existingSecret: ""
@@ -36,6 +36,9 @@ secrets:
   # Postgres connection string, e.g.
   #   postgres://dilion:pass@postgres:5432/dilion?sslmode=require&pool_max_conns=20
   dsn: ""
+  # Optional: connection string for the migrations run at startup, when dsn goes
+  # through a connection pooler or uses a role that may not change the schema.
+  migrationDsn: ""
   # base64 of 32 random bytes:  head -c32 /dev/urandom | base64
   # Encrypts stored PII. Losing it makes that PII unreadable, so back it up.
   masterKey: ""

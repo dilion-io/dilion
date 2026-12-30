@@ -16,17 +16,23 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dilion-io/dilion/internal/privacy"
@@ -604,5 +610,56 @@ func TestAuthHookSettingIsPerInstance(t *testing.T) {
 	}
 	if rec := send("h2", http.MethodGet, "/auth/v1/admin/hooks/before_user_created", ""); !strings.Contains(rec.Body.String(), `"source":"server"`) {
 		t.Errorf("h2 view = %s, want the server setting", rec.Body.String())
+	}
+}
+
+// TestWithMigrationDSN: a run goes to the DSN given for its instance, and
+// through the instance's own pool when there is none.
+func TestWithMigrationDSN(t *testing.T) {
+	ctx := t.Context()
+	var asked []string
+	dsn, dsnErr := "", error(nil)
+	srv, h1, _ := twoInstanceServer(t, WithMigrationDSN(func(_ context.Context, id string) (string, error) {
+		asked = append(asked, id)
+		return dsn, dsnErr
+	}))
+	if want := []string{"h1", "h2"}; !slices.Equal(asked, want) {
+		t.Fatalf("asked for %v, want %v", asked, want)
+	}
+
+	// An empty database stands in for the direct address of h1: only a run
+	// that used the DSN can have put the schema there.
+	name := fmt.Sprintf("dilion_test_migdsn_%d", os.Getpid())
+	if _, err := h1.Exec(ctx, "create database "+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := h1.Exec(context.Background(), "drop database "+name+" with (force)"); err != nil {
+			t.Logf("cleanup: %v", err)
+		}
+	})
+	cc := h1.Config().ConnConfig
+	u := url.URL{Scheme: "postgres", User: url.UserPassword(cc.User, cc.Password),
+		Host: net.JoinHostPort(cc.Host, strconv.Itoa(int(cc.Port))), Path: name}
+	dsn = u.String()
+	if err := srv.MigrateInstance(ctx, "h1"); err != nil {
+		t.Fatal(err)
+	}
+	direct, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = direct.Close(context.Background()) }()
+	var there int
+	if err := direct.QueryRow(ctx, "select count(*) from dilion_meta.schema_migrations").Scan(&there); err != nil {
+		t.Fatalf("the DSN's database was not migrated: %v", err)
+	}
+	if there == 0 {
+		t.Error("no migration recorded in the DSN's database")
+	}
+
+	dsnErr = errors.New("no such secret")
+	if err := srv.MigrateInstance(ctx, "h1"); !errors.Is(err, dsnErr) {
+		t.Errorf("MigrateInstance = %v, want the DSN function's error", err)
 	}
 }
