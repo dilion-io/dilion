@@ -5,6 +5,7 @@ package parity
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -18,10 +19,13 @@ type Deviation struct {
 	Endpoint string `yaml:"endpoint"`
 	Aspect   string `yaml:"aspect"`
 	Field    string `yaml:"field"`
-	Dilion   string `yaml:"dilion"`
-	Upstream string `yaml:"upstream"`
-	Reason   string `yaml:"reason"`
-	Source   string `yaml:"source"`
+	// Keys, when set, narrows the entry to diffs whose own key (the last segment
+	// of the path) is one of these.
+	Keys     []string `yaml:"keys"`
+	Dilion   string   `yaml:"dilion"`
+	Upstream string   `yaml:"upstream"`
+	Reason   string   `yaml:"reason"`
+	Source   string   `yaml:"source"`
 }
 
 type deviationFile struct {
@@ -91,6 +95,9 @@ func Match(devs []Deviation, op string, diff Diff) *Deviation {
 			return d
 		}
 		if !strings.Contains(strings.ToLower(diff.Path), strings.ToLower(lastSegment(d.Field))) {
+			continue
+		}
+		if len(d.Keys) > 0 && !slices.Contains(d.Keys, lastSegment(diff.Path)) {
 			continue
 		}
 		return d

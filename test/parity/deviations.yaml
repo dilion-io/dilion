@@ -169,13 +169,17 @@ deviations:
     source: internal/auth/admin_factors.go:91
 
   - id: aal-amr-sso-decoration
-    op: authGetUser
-    endpoint: "* (token aal/amr derivation)"
+    op: "*"
+    endpoint: "* (access tokens of SSO sessions)"
     aspect: jwt-claim
     field: amr
-    dilion: "does not decorate an sso/saml amr entry with a provider field"
-    upstream: "adds provider metadata to the sso/saml amr entry"
-    reason: minor amr-entry shape difference for SSO sessions.
+    keys: [provider]
+    dilion: "the sso/saml amr entry has no provider member"
+    upstream: "adds provider: <sso provider id> to the sso/saml amr entry"
+    reason: >
+      A gap, not a choice: Supabase's documentation has RLS policies restrict rows
+      to one identity provider by reading amr[0].provider from the token, and such
+      a policy matches nothing on Dilion.
     source: internal/auth/mfa_models.go:196
 
   # ---- OAuth 2.1 authorization server ---------------------------------------
@@ -394,6 +398,7 @@ deviations:
     endpoint: "* (user object on signup / token / GET-PUT user)"
     aspect: body-field
     field: user_metadata
+    keys: [email, email_verified, phone_verified, sub]
     dilion: "user_metadata is left as the caller supplied it (empty for a bare email signup)"
     upstream: "populates user_metadata with email, email_verified, phone_verified and sub"
     reason: >
@@ -485,3 +490,256 @@ deviations:
       (The harness also stops comparing Link / X-Total-Count outright, because the
       row COUNT they encode is per-database and volatile across two instances.)
     source: "empirical vs supabase/auth:v2.201.0 (internal/auth/admin.go)"
+
+  # ---- discovered by the counterparts flows ----------------------------------
+  - id: callback-error-fragment
+    op: authExternalCallbackGet
+    endpoint: "GET /auth/v1/callback"
+    aspect: redirect
+    field: Location.fragment
+    keys: ["error(presence)", "error_code(presence)", "error_description(presence)", "sb(presence)"]
+    dilion: "reports the error in the query string and again in the fragment"
+    upstream: "reports it in the query string only, when the state is missing, unknown or used"
+    reason: >
+      Dilion uses one redirect builder for every failed flow. Upstream repeats the
+      error in the fragment on most routes, for older clients, but not here.
+    source: internal/auth/external.go:380
+
+  - id: acs-error-fragment
+    op: authSamlAcs
+    endpoint: "POST /auth/v1/sso/saml/acs"
+    aspect: redirect
+    field: Location.fragment
+    keys: ["error(presence)", "error_code(presence)", "error_description(presence)", "sb(presence)"]
+    dilion: "reports the error in the query string and again in the fragment"
+    upstream: "reports it in the query string only"
+    reason: >
+      Dilion uses one redirect builder for every failed flow. Upstream repeats the
+      error in the fragment on most routes, for older clients, but not here.
+    source: internal/auth/external.go:380
+
+  - id: acs-scoped-error-fragment
+    op: authSamlProviderAcs
+    endpoint: "POST /auth/v1/sso/{id}/saml/acs"
+    aspect: redirect
+    field: Location.fragment
+    keys: ["error(presence)", "error_code(presence)", "error_description(presence)", "sb(presence)"]
+    dilion: "reports the error in the query string and again in the fragment"
+    upstream: "reports it in the query string only"
+    reason: >
+      Dilion uses one redirect builder for every failed flow. Upstream repeats the
+      error in the fragment on most routes, for older clients, but not here.
+    source: internal/auth/external.go:380
+
+  - id: authorize-own-params
+    op: authExternalAuthorize
+    endpoint: GET /auth/v1/authorize
+    aspect: redirect
+    field: Location.query
+    keys: ["redirect_to(presence)", "skip_http_redirect(presence)"]
+    dilion: "keeps its own parameters out of the provider URL"
+    upstream: "forwards redirect_to and skip_http_redirect to the provider"
+    reason: >
+      Both forward unknown query parameters to the provider. These two are addressed to the
+      auth server, and no provider reads them.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/external.go)"
+
+  - id: link-identity-own-params
+    op: authLinkIdentity
+    endpoint: GET /auth/v1/user/identities/authorize
+    aspect: redirect
+    field: url.query
+    keys: ["redirect_to(presence)", "skip_http_redirect(presence)"]
+    dilion: "keeps its own parameters out of the provider URL"
+    upstream: "forwards redirect_to and skip_http_redirect to the provider"
+    reason: >
+      Both forward unknown query parameters to the provider. These two are addressed to the
+      auth server, and no provider reads them.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/external.go)"
+
+  - id: oauth-token-logout-code
+    op: authLogout
+    endpoint: POST /auth/v1/logout (an OAuth application's token)
+    aspect: error-shape
+    field: error_code
+    dilion: "error_code oauth_client_token_not_allowed, as on every route closed to application tokens"
+    upstream: "error_code no_authorization"
+    reason: >
+      Same 403. Dilion keeps the code that tells an application its token is of the
+      wrong kind rather than missing.
+    source: "internal/auth/auth.go:527"
+
+  - id: oauth-token-logout-message
+    op: authLogout
+    endpoint: POST /auth/v1/logout (an OAuth application's token)
+    aspect: error-shape
+    field: msg
+    dilion: "An OAuth application's token cannot be used here"
+    upstream: "OAuth client access tokens are not allowed to access this endpoint"
+    reason: wording of the error above.
+    source: "internal/auth/auth.go:527"
+
+  - id: signup-data-in-identity
+    op: authSignup
+    endpoint: POST /auth/v1/signup (with data)
+    aspect: body-field
+    field: identity_data
+    keys: [planted]
+    dilion: "signup data goes to user_metadata only"
+    upstream: "also copies it into the email identity's identity_data"
+    reason: >
+      identity_data holds what the identity's provider vouches for, and the caller chose this.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/signup.go)"
+
+  - id: admin-email-change-identity
+    op: authAdminUpdateUser
+    endpoint: PUT /auth/v1/admin/users/{id} (email)
+    aspect: body-field
+    field: identities
+    keys: [email]
+    dilion: "the email identity follows the new address"
+    upstream: "the email identity keeps the old address"
+    reason: >
+      An identity naming an address the account no longer has is stale data.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/admin.go)"
+
+  - id: confirm-adds-email-identity
+    op: authVerifyPost
+    endpoint: POST /auth/v1/verify (an account created by an external provider)
+    aspect: body-field
+    field: identities
+    keys: [length]
+    dilion: "confirming the address by mail adds an email identity"
+    upstream: "the account keeps only the external identity"
+    reason: >
+      The owner has proven the address, which is what an email identity states. Reached only
+      when the provider reports the address unverified.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/verify.go:838)"
+
+  - id: invite-confirmation-sent-at
+    op: authVerifyPost
+    endpoint: POST /auth/v1/verify (invite)
+    aspect: body-field
+    field: confirmation_sent_at
+    dilion: "an invitation also records confirmation_sent_at"
+    upstream: "records invited_at only"
+    reason: >
+      The timestamp backs the per-type mail frequency limit.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/mailflow.go)"
+
+  - id: phone-identity-data
+    op: authSignup
+    endpoint: POST /auth/v1/signup (phone)
+    aspect: body-field
+    field: identity_data
+    keys: [phone, phone_verified]
+    dilion: "the phone identity records the number and that it is verified"
+    upstream: "phone_verified false and no number"
+    reason: As identity-email-verified, for an autoconfirmed number.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/signup.go)"
+
+  - id: admin-added-email-identity
+    op: authAdminUpdateUser
+    endpoint: PUT /auth/v1/admin/users/{id} (first email of a phone account)
+    aspect: body-field
+    field: identities
+    keys: [length]
+    dilion: "adds no identity for an address nobody has confirmed"
+    upstream: "adds an email identity at once"
+    reason: Dilion adds it when the address is confirmed.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/admin.go)"
+
+  # The send_email hook, compared as a request body: op sendEmailHook is the
+  # harness's own name for it.
+  - id: hook-email-change-split
+    op: sendEmailHook
+    endpoint: "send_email hook payload"
+    aspect: body-field
+    field: number of calls
+    dilion: "one call per mail, email_change_new and email_change_current"
+    upstream: "one email_change call describing both mails (token, token_hash, token_new, token_hash_new)"
+    reason: >
+      A gap: a receiver written for upstream does not know the two action types. Handled in
+      readAddressChangeMail, since there is no pair of payloads to diff.
+    source: "internal/auth/mailflow.go:508"
+
+  - id: hook-site-url
+    op: sendEmailHook
+    endpoint: "send_email hook payload"
+    aspect: body-field
+    field: email_data.site_url
+    dilion: "SITE_URL"
+    upstream: "API_EXTERNAL_URL, the base of the auth API"
+    reason: >
+      A gap: receivers append /verify to site_url, which on Dilion misses the /auth/v1 mount.
+    source: "internal/auth/mailflow.go:515"
+
+  - id: hook-user-identities
+    op: sendEmailHook
+    endpoint: "send_email hook payload"
+    aspect: body-field
+    field: user.identities
+    keys: [length]
+    dilion: "user.identities is empty except on the signup request"
+    upstream: "user.identities is loaded"
+    reason: >
+      A gap: the user is read without its identities on these paths.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/mailflow.go)"
+
+  - id: hook-empty-members
+    op: sendEmailHook
+    endpoint: "send_email hook payload"
+    aspect: body-field
+    field: email_data
+    keys: [old_email, old_phone, provider, factor_type]
+    dilion: "omits members that do not apply"
+    upstream: "sends them as empty strings"
+    reason: >
+      Same information; typed receivers see the zero value either way.
+    source: "internal/auth/hook_payloads.go:150"
+
+  - id: hook-metadata
+    op: sendEmailHook
+    endpoint: "send_email hook payload"
+    aspect: body-field
+    field: metadata
+    keys: [dilion_instance_id, ip_address]
+    dilion: "names the instance; carries no client address"
+    upstream: "carries the client address"
+    reason: >
+      dilion_instance_id is a Dilion extension (project.md 2.2). The send path has no request to
+      read the address from.
+    source: "internal/auth/hook_payloads.go:62"
+
+  - id: hook-sent-at
+    op: sendEmailHook
+    endpoint: "send_email hook payload"
+    aspect: body-field
+    field: _sent_at
+    dilion: "the user already carries the timestamp of this mail"
+    upstream: "sets it after the hook returns"
+    reason: >
+      Order of two writes in one transaction.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/mailflow.go)"
+
+  - id: hook-invited-at
+    op: sendEmailHook
+    endpoint: "send_email hook payload"
+    aspect: body-field
+    field: invited_at
+    dilion: "the user already carries the timestamp of this mail"
+    upstream: "sets it after the hook returns"
+    reason: >
+      As hook-sent-at.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/mailflow.go)"
+
+  - id: hook-reauthentication-redirect
+    op: sendEmailHook
+    endpoint: "send_email hook payload"
+    aspect: body-field
+    field: email_data.redirect_to
+    dilion: "empty for a reauthentication code, which has no link"
+    upstream: "SITE_URL, as for every mail"
+    reason: >
+      The mail carries only a code.
+    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/mailflow.go)"

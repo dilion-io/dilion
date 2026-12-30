@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -60,7 +61,9 @@ var volatileKeys = map[string]bool{
 	"reauthentication_sent_at": true, "not_after": true, "refreshed_at": true,
 	"last_challenged_at": true, // MFA factor: set to a per-instance timestamp once challenged
 	"expires_in":         true, "expires_at": true, "iat": true, "exp": true, "nbf": true,
-	"timestamp": true, // amr-claim method timestamp
+	"timestamp":  true, // amr-claim method timestamp
+	"granted_at": true, "last_used_at": true,
+	"time": true, "uuid": true, // hook payload metadata
 	// diagnostics gotrue attaches to some error bodies
 	"error_id": true, "request_id": true,
 }
@@ -86,10 +89,16 @@ func Scrub(v any) any {
 			out[i] = Scrub(val)
 		}
 		return out
+	case string:
+		return ssoProviderID.ReplaceAllString(t, "${1}"+scrubbed)
 	default:
 		return v
 	}
 }
+
+// ssoProviderID is the provider name of a SAML identity, "sso:" and the id the
+// provider got in this instance's database.
+var ssoProviderID = regexp.MustCompile(`^(sso:)[0-9a-f-]{36}$`)
 
 // NormalizeJSON unmarshals body and scrubs it. A body that is not JSON is
 // returned as its trimmed string form so text/redirect bodies still diff.
@@ -277,14 +286,23 @@ const authPrefix = "/auth/v1"
 var volatileQueryParams = map[string]bool{
 	"access_token": true, "refresh_token": true, "code": true,
 	"token": true, "token_hash": true, "expires_in": true,
-	"expires_at": true, "message": true, "error_description": true,
+	"expires_at": true, "provider_token": true, "provider_refresh_token": true,
+	"authorization_id": true, "SAMLRequest": true, "Signature": true,
 }
+
+// relayParams carry an opaque value the server minted, or the client's own
+// value echoed back. The first is volatile, the second is not.
+var relayParams = map[string]bool{"state": true, "RelayState": true}
+
+// minted is long enough that no test sends it as its own state.
+const minted = 32
 
 // DiffRedirect compares two redirect targets structurally: the host, the path
 // (modulo the /auth/v1 prefix), and the SET of query/fragment param KEYS present
-// on each side (error/error_code keys compared by value; volatile result params
-// compared by presence only).
-func DiffRedirect(dilionLoc, upstreamLoc string) []Diff {
+// on each side (volatile result params compared by presence only, the others by
+// value). Access tokens in the fragment have their stable claims compared.
+// field names what is compared in the resulting paths.
+func DiffRedirect(field, dilionLoc, upstreamLoc string) []Diff {
 	if dilionLoc == "" && upstreamLoc == "" {
 		return nil
 	}
@@ -292,20 +310,25 @@ func DiffRedirect(dilionLoc, upstreamLoc string) []Diff {
 	uu, uerr := url.Parse(upstreamLoc)
 	if derr != nil || uerr != nil {
 		if dilionLoc != upstreamLoc {
-			return []Diff{{Kind: "redirect", Path: "Location", Dilion: dilionLoc, Upstream: upstreamLoc}}
+			return []Diff{{Kind: "redirect", Path: field, Dilion: dilionLoc, Upstream: upstreamLoc}}
 		}
 		return nil
 	}
 	var out []Diff
 	if !strings.EqualFold(du.Host, uu.Host) {
-		out = append(out, Diff{Kind: "redirect", Path: "Location.host", Dilion: du.Host, Upstream: uu.Host})
+		out = append(out, Diff{Kind: "redirect", Path: field + ".host", Dilion: du.Host, Upstream: uu.Host})
 	}
 	if trimPrefix(du.Path) != trimPrefix(uu.Path) {
-		out = append(out, Diff{Kind: "redirect", Path: "Location.path", Dilion: du.Path, Upstream: uu.Path})
+		out = append(out, Diff{Kind: "redirect", Path: field + ".path", Dilion: du.Path, Upstream: uu.Path})
 	}
 	// Both query and fragment can carry the result (see openapi "Redirects").
-	out = append(out, diffParams("Location.query", du.RawQuery, uu.RawQuery)...)
-	out = append(out, diffParams("Location.fragment", du.Fragment, uu.Fragment)...)
+	out = append(out, diffParams(field+".query", du.RawQuery, uu.RawQuery)...)
+	out = append(out, diffParams(field+".fragment", du.Fragment, uu.Fragment)...)
+	df, _ := url.ParseQuery(du.Fragment)
+	uf, _ := url.ParseQuery(uu.Fragment)
+	if dt, ut := df.Get("access_token"), uf.Get("access_token"); dt != "" && ut != "" {
+		out = append(out, DiffJWTClaims(dt, ut)...)
+	}
 	return out
 }
 
@@ -339,7 +362,16 @@ func diffParams(path, dilionRaw, upstreamRaw string) []Diff {
 		if volatileQueryParams[k] {
 			continue // value is volatile; presence already matched
 		}
-		if dq.Get(k) != uq.Get(k) {
+		if relayParams[k] && len(dq.Get(k)) >= minted && len(uq.Get(k)) >= minted {
+			continue
+		}
+		dv, uv := dq.Get(k), uq.Get(k)
+		if k == "error_description" {
+			// A refused SAML response is quoted back, ids and signature included.
+			dv, _, _ = strings.Cut(dv, "<")
+			uv, _, _ = strings.Cut(uv, "<")
+		}
+		if dv != uv {
 			out = append(out, Diff{Kind: "redirect", Path: path + "." + k, Dilion: dq.Get(k), Upstream: uq.Get(k)})
 		}
 	}
@@ -388,15 +420,11 @@ func DiffJWTClaims(dilionTok, upstreamTok string) []Diff {
 	}
 	var out []Diff
 	for _, c := range stableClaims {
-		dv, dok := dc[c]
-		uv, uok := uc[c]
-		if !dok && !uok {
-			continue
-		}
-		// Scrub volatile sub-fields (e.g. the amr method `timestamp`) so only the
-		// stable structure of the claim is compared.
-		if compact(Scrub(dv)) != compact(Scrub(uv)) {
-			out = append(out, Diff{Kind: "jwt-claim", Path: c, Dilion: dv, Upstream: uv})
+		// Structural, so that an allow-listed member of an amr entry does not
+		// excuse a different method in the same entry.
+		for _, d := range DiffJSON(c, Scrub(dc[c]), Scrub(uc[c])) {
+			d.Kind = "jwt-claim"
+			out = append(out, d)
 		}
 	}
 	return out

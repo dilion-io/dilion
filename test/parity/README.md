@@ -10,24 +10,18 @@ to both; responses are normalised (volatile ids/timestamps/tokens scrubbed) and
 diffed structurally. A diff that matches an entry in [`deviations.yaml`](./deviations.yaml)
 is downgraded from **FAIL** to **KNOWN**; anything else fails the test.
 
-> Baseline against `supabase/auth:v2.201.0` (not a live support table), both profiles
-> green (0 FAIL):
+> Baseline against `supabase/auth:v2.201.0` (not a live support table), all three
+> profiles green (0 FAIL). Each profile includes the one above it:
 >
 > | profile | how it runs | ops exercised | result |
 > | --- | --- | --- | --- |
-> | **default** (flags off) | `compose.parity.yml` | **36 / 75 (48.0%)** | PASS · 68 KNOWN |
-> | **flagged** (`PARITY_FLAGS=1`) | `+ compose.parity.flags.yml` | **51 / 75 (68.0%)** | PASS · 77 KNOWN |
+> | **default** (`PARITY_FLAGS=0`) | `compose.parity.yml` | **36 / 75 (48.0%)** | PASS · 68 KNOWN |
+> | **flagged** (`PARITY_FLAGS=1`) | `+ compose.parity.flags.yml` | **61 / 75 (81.3%)** | PASS · 100 KNOWN |
+> | **counterparts** (`PARITY_FLAGS=2`) | `+ compose.parity.counterparts.yml` | **70 / 75 (93.3%)** | PASS · 427 KNOWN |
 >
-> The flagged run is a **superset** — 51 of the 75 curated operations are covered
-> in all. Coverage grew via three mechanisms:
-> single-request `scenario`s, multi-step `flow`s (flows_test.go — admin lifecycle,
-> the full MFA/TOTP enrol→challenge→verify→aal2 chain, admin factors, and
-> `generate_link`→`verify` OTP redemption without an inbox), and a matched
-> feature-flag twin overlay (OAuth 2.1 server, passkeys, manual linking). The
-> remaining 24 ops mostly need a capability the harness deliberately does not fake
-> (software WebAuthn authenticator, signed SAML assertion, scriptable consent
-> cookie, stubbed external IdP) — see the coverage section and the TODO scaffold
-> in harness_test.go.
+> The remaining five have no upstream counterpart to compare with. Most KNOWN
+> entries of the last profile are the same few differences in the `send_email`
+> hook payload, met once per mail.
 
 Every CI run also generates an operation-level **기능 지원표** in the GitHub
 Actions summary. The table is derived from that run rather than maintained by
@@ -36,12 +30,11 @@ or assertion failures; `부분 호환` means a KNOWN/FAIL difference or assertio
 failure; `미구현` means Dilion returned HTTP 501 on a tested path; and
 `미검증` means comparison was missing/interrupted or only error paths were
 compared. A passing error-only test is not proof that a feature works.
-Only compared 2xx responses count as positive evidence; error redirects can
-also return 3xx, so redirect-only operations remain unverified.
+Positive evidence is a compared 2xx response, or a redirect that carries no error.
 Statuses describe only the scenarios in that run, not complete protocol support.
-CI runs both default and flagged profiles separately. Reproduce either summary
-with `make parity-test PARITY_FLAGS=0 PARITY_SUMMARY_FILE=/tmp/parity-summary.md`
-(use `1` for flagged, and start the matching stack with `make parity-up` first).
+CI runs the three profiles separately. Reproduce a summary with
+`make parity-test PARITY_FLAGS=2 PARITY_SUMMARY_FILE=/tmp/parity-summary.md`, after
+starting the matching stack with `make parity-up PARITY_FLAGS=2`.
 
 ---
 
@@ -77,6 +70,26 @@ The `/auth/v1` **path prefix** is the reason `PARITY_DILION_URL` includes
 the host root, Dilion mounts the compatible surface under `/auth/v1`. Scenario
 paths are relative (`/health`, `/token?grant_type=password`) and joined onto each
 base, which is what makes the two mounts comparable.
+
+### Counterparts: the parties the servers talk to
+
+Much of the surface is only reachable with someone at the other end. The harness
+plays those parts itself (`counterparts_test.go`) and points BOTH servers at the
+same fakes, so what is compared is how each server treats the same answer:
+
+| part | how it is played | profile |
+| --- | --- | --- |
+| OAuth provider | a GitHub-compatible HTTP server; the authorization code carries the account that signs in, so each flow brings its own | 2 |
+| mailbox | a `send_email` hook receiver, which checks the webhook signature and lets a flow read the mail (and compare the payloads) | 2 |
+| SAML identity provider | `crewjam/saml`, signing responses for the SP metadata each server publishes | 2 |
+| passkey device | `internal/webauthntest`, the software authenticator the unit tests use | 1 |
+| application asking for consent | the flow itself: the consent endpoints take the user's access token, not a browser session | 1 |
+
+The first two are listeners on **port 9777 of the test process**, which the
+containers reach as `host.docker.internal`. Upstream accepts a plain-http hook URL
+for that name; Dilion refuses private addresses unless
+`DILION_OUTBOUND_ALLOWED_NETWORKS` allows them. Port 9777 must be free, and with a
+manually launched stack the URLs in the overlay become `http://127.0.0.1:9777`.
 
 ---
 
@@ -214,7 +227,7 @@ both.
 
 The parity stack ships the tested subset as a compose overlay,
 [`compose.parity.flags.yml`](./compose.parity.flags.yml), which flips **OAuth 2.1
-server + passkeys + manual identity linking** on for BOTH servers and supplies the
+server + passkeys + manual identity linking + phone accounts** on for BOTH servers and supplies the
 WebAuthn relying-party material. Layer it and run with `PARITY_FLAGS=1`:
 
 ```bash
@@ -228,9 +241,12 @@ PARITY_FLAGS=1 PARITY_DILION_URL=http://localhost:8787/auth/v1 \
 docker-compose -f test/parity/compose.parity.yml up -d gotrue dilion
 ```
 
-`PARITY_FLAGS=1` tells the harness that the flagged twin is live, so scenarios and
-flows tagged `profile:"on"` run and the flagged surfaces are asserted with their
-enabled behaviour instead of the disabled 404s.
+`PARITY_FLAGS` tells the harness which stack is live, so scenarios and flows tagged
+`profile:"on"` run and the flagged surfaces are asserted with their enabled
+behaviour instead of the disabled 404s. Adding
+[`compose.parity.counterparts.yml`](./compose.parity.counterparts.yml) and
+`PARITY_FLAGS=2` turns on SAML, a GitHub provider and the `send_email` hook, and
+turns autoconfirmation off. `make parity PARITY_FLAGS=2` does all of it.
 
 | Surface | Dilion | GoTrue |
 | --- | --- | --- |
@@ -246,8 +262,9 @@ enabled behaviour instead of the disabled 404s.
 MFA/TOTP is ON by default on both, so the full enrol→challenge→verify→aal2 chain
 runs in the **default** profile (no overlay needed). For passkeys/SAML/OAuth-server
 you must supply the matching key material to BOTH, or the surfaces answer
-different setup errors — the overlay does this for OAuth + passkeys; SAML key
-material is not supplied (SAML stays off in both profiles).
+different setup errors — the overlays do. For SAML, upstream is also given
+Dilion's SP base URL (`GOTRUE_SAML_EXTERNAL_URL`), so the metadata documents are
+compared byte for byte.
 
 ---
 
@@ -262,6 +279,7 @@ entry:
   endpoint: GET /auth/v1/health
   aspect: body-field          # status | body-field | header | redirect | error-shape | jwt-claim
   field: version              # substring-matched against the differ's diff path ("" = whole response)
+  keys: [version]             # optional: the diff's own key must be one of these
   dilion:   "0.1.0"
   upstream: "the GoTrue release string, e.g. v2.201.0"
   reason:   "volatile build identifier; scrubbed before diffing"
@@ -278,10 +296,8 @@ Entries are harvested from the authoritative in-code notes (grep
 `Deviation|DILION-ONLY|DILION DEVIATION` across `internal/auth/*.go`) plus
 differences **observed empirically** during bring-up (e.g. `user_metadata` is not
 mirrored by Dilion; upstream's `/settings` reports `saml_private_key_next_configured:true`).
-Current catalogue: **38 entries.** (The six added during this expansion:
-`admin-create-confirmed-at`, `admin-generate-link-action-link`, and the four
-`oauth-as-*` entries mirroring the OIDC base-URL/alg deviations onto the
-`/.well-known/oauth-authorization-server` document.)
+Current catalogue: **59 entries.** An entry whose reason starts with "A gap" is
+one to fix rather than a choice.
 
 Config-neutralisable differences (autoconfirm default, refresh reuse interval,
 mailer URL paths) are **not** deviations — they are removed by the env matrix
@@ -304,6 +320,7 @@ docker-compose -f test/parity/compose.parity.yml up -d --build
 PARITY_DILION_URL=http://localhost:8787/auth/v1 \
 PARITY_GOTRUE_URL=http://localhost:9999 \
 PARITY_JWT_SECRET=parity-super-secret-shared-jwt-key-0123456789 \
+PARITY_FLAGS=0 \
 go test -tags parity ./test/parity/ -run TestParity -v
 
 # 3. tear down (‑v drops the throwaway volumes)
@@ -341,8 +358,8 @@ parity-down:          ## tear the stack down and drop the throwaway volumes
 
 ## What is covered, and reaching full coverage
 
-**Covered — 51/75 (68.0%), all green** (the `PARITY_FLAGS=1` flagged run; the
-default flags-off run covers 36 of these). Grouped by how they are exercised:
+**Covered — 70/75 (93.3%), all green** in the counterparts profile. Grouped by how
+they are exercised:
 
 - **Core / discovery:** `authHealth`, `authSettings`, `authJwks`,
   `authOpenIDConfiguration`, `authOAuthAuthorizationServerMetadata`.
@@ -362,30 +379,33 @@ default flags-off run covers 36 of these). Grouped by how they are exercised:
   in the JWT on both): `authEnrollFactor`, `authChallengeFactor`,
   `authVerifyFactor`, `authUnenrollFactor`, plus admin factors
   `authAdminListFactors`, `authAdminUpdateFactor`, `authAdminDeleteFactor`.
-- **External OAuth / identity (`PARITY_FLAGS=1` for linking):**
-  `authExternalAuthorize`, `authLinkIdentity`, `authUnlinkIdentity`,
-  `authSingleSignOn`, `authSamlMetadata`.
-- **OAuth 2.1 server (`PARITY_FLAGS=1`):** `authOAuthDynamicRegisterClient`,
-  `authAdminRegisterOAuthClient`, `authAdminGetOAuthClient`,
-  `authAdminListOAuthClients`, `authAdminUpdateOAuthClient`,
-  `authAdminDeleteOAuthClient`, `authAdminRegenerateOAuthClientSecret`,
-  `authOAuthAuthorizeGet`, `authOAuthToken`, `authOAuthUserInfo`.
-- **Passkeys (`PARITY_FLAGS=1`, options only):** `authPasskeyList`,
-  `authPasskeyRegistrationOptions`, `authPasskeyAuthenticationOptions`.
+- **OAuth 2.1 server (`PARITY_FLAGS=1`):** client administration and dynamic
+  registration, and one application taken through `authOAuthAuthorizeGet`,
+  `authOAuthGetAuthorization`, `authOAuthConsent` (approve, deny, already
+  consented), `authOAuthToken` (code and refresh), `authOAuthUserInfo`,
+  `authListOAuthGrants` and `authRevokeOAuthGrant`, including what its token must
+  not be able to do.
+- **Passkeys (`PARITY_FLAGS=1`):** registration, sign-in, rename, delete and the
+  admin surface, with a foreign origin, replays and a deleted key refused.
+- **Mail (`PARITY_FLAGS=2`):** signup confirmation by code, link and PKCE, resend,
+  OTP, magic link, recovery, invitation, address change and reauthentication.
+- **External OAuth (`PARITY_FLAGS=2`):** `authExternalAuthorize`,
+  `authExternalCallbackGet` and `authExternalCallbackPost`: new and returning
+  users, account linking, unverified and missing addresses, provider errors, forged
+  and reused state, PKCE; `authLinkIdentity` and `authUnlinkIdentity`.
+- **SAML (`PARITY_FLAGS=2`):** provider CRUD, `authSamlMetadata`,
+  `authSingleSignOn`, `authSamlAcs` (SP- and IdP-initiated, replayed, tampered,
+  PKCE) and the dedicated-scope endpoints `authSamlProviderMetadata` and
+  `authSamlProviderAcs`, with every cross-scope combination refused.
+- **Account takeover (`takeover-*` flows):** the paths upstream closed by v2.201.0,
+  replayed as an attacker would.
 
-**Remaining 24 (most blocked by a capability the harness does not fake)** — the
-`harness_test.go` TODO scaffold and the coverage report list these live:
+**The remaining five have nothing to compare with:**
 
-| group | ops | blocker |
-| --- | --- | --- |
-| Passkey ceremony | `authPasskeyRegistrationVerify`, `authPasskeyAuthenticationVerify`, `authPasskeyUpdate`, `authPasskeyDelete`, `authAdminPasskeyList`, `authAdminPasskeyDelete` | a software WebAuthn authenticator to sign the ceremony / enrol a credential |
-| OAuth consent + grants | `authOAuthGetAuthorization`, `authOAuthConsent`, `authListOAuthGrants`, `authRevokeOAuthGrant` | a scriptable browser/consent session cookie to reach the consent screen and record a grant |
-| OAuth authorize POST | `authOAuthAuthorizePost` | upstream v2.201.0 has no POST `/oauth/authorize` (405); Dilion-only capability — nothing to differentially test |
-| External callback | `authExternalCallbackGet`, `authExternalCallbackPost` | a stubbed external OAuth provider returning a signed state+code |
-| SSO provider CRUD | `authAdminCreateSSOProvider`, `authAdminGetSSOProvider`, `authAdminUpdateSSOProvider`, `authAdminDeleteSSOProvider` | valid SAML IdP metadata (a malformed doc diverges 400 vs 500); list IS covered |
-| SAML ACS | `authSamlAcs`, `authSamlProviderAcs` | a signed SAML assertion posted to the ACS URL |
-| Dedicated-scope metadata | `authSamlProviderMetadata` | a registered provider, i.e. the SSO provider CRUD above |
-| Auth hooks admin | `authAdminListHooks`, `authAdminGetHook`, `authAdminPutHook`, `authAdminDeleteHook` | Dilion-only: upstream configures hooks by environment, so there is nothing to compare |
+| ops | why |
+| --- | --- |
+| `authOAuthAuthorizePost` | upstream v2.201.0 has no POST `/oauth/authorize` (405) |
+| `authAdminListHooks`, `authAdminGetHook`, `authAdminPutHook`, `authAdminDeleteHook` | upstream configures hooks by environment |
 
 ### Known differences from v2.201.0 that no scenario shows
 
@@ -406,5 +426,7 @@ found by reading upstream's changes since v2.196.0 and are not implemented:
 Filling one in is mechanical: add a `scenario{}` (single request) or a `flow{}`
 (stateful sequence with `capture`/substitution) — run it, the differ shows what
 diverges, then add any genuinely-new intentional difference to `deviations.yaml`
-(never loosen the differ). The goal is 75/75 with every non-green diff either
-fixed in Dilion or catalogued as a deviation.
+(never loosen the differ; `keys` keeps the entry from excusing its neighbours).
+A step that needs the other party's answer computes it in `prepare`; a `mail` step
+reads the mailbox. A flow stops at the first step that does not get what the next
+ones need, and that is a failure.
