@@ -5,7 +5,7 @@ package auth
 // Reproduces github.com/supabase/auth/internal/models/sso.go (SSOProvider,
 // SAMLProvider, SSODomain, SAMLAttributeMapping, SAMLRelayState and their
 // finders) on top of migrations 0113_auth_sso_saml.sql and
-// 0122_auth_saml_dedicated_scope.sql.
+// 0123_auth_saml_dedicated_scope.sql.
 //
 // The JSON tags are the compatibility contract of GET/POST/PUT
 // /admin/sso/providers — supabase-js and the Supabase CLI decode exactly these

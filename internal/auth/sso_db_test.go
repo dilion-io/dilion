@@ -150,7 +150,7 @@ func applySSOSchema(t *testing.T, pool *pgxpool.Pool) {
 		"0111_auth_flow_state.sql",
 		"0112_auth_mfa.sql",
 		"0113_auth_sso_saml.sql",
-		"0122_auth_saml_dedicated_scope.sql",
+		"0123_auth_saml_dedicated_scope.sql",
 	} {
 		path := filepath.Join("..", "..", "migrations", name)
 		sql, err := os.ReadFile(path)
