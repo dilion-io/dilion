@@ -512,21 +512,26 @@ func (a *api) sendEmailChange(ctx context.Context, tx querier, r *http.Request, 
 		return nil, nil, internalServerError("Error building email action link").withInternal(err)
 	}
 	tokNew := &mailToken{OTP: otpNew, Hash: hashNew, Link: linkNew, RedirectTo: referrer}
-	siteURL := a.site(r.Context()).SiteURL
 	textNew, htmlNew := renderActionMail("Confirm your new email address",
 		"Follow the link below to confirm "+newEmail+" as your new email address.", linkNew, otpNew)
-	dataNew := EmailData{
+	// The send_email hook hears about both mails in one call. The pairs are
+	// crossed: token_hash belongs to token_new and the new address, token_hash_new
+	// to token and the current one. That is upstream's wire format, which it
+	// documents and keeps for compatibility, so receivers already undo it.
+	hookData := EmailData{
 		Token:           otpNew,
 		TokenHash:       hashNew,
 		RedirectTo:      referrer,
-		EmailActionType: mailEmailChangeNew,
-		SiteURL:         siteURL,
+		EmailActionType: mailEmailChange,
+		SiteURL:         a.site(r.Context()).SiteURL,
+	}
+	if secure {
+		hookData.Token, hookData.TokenNew, hookData.TokenHashNew = otpCurrent, otpNew, hashCurrent
 	}
 	discard := discardToken(u.ID, "email_change_token_new", "email_change_sent_at", tokenTypeEmailChangeNew, hashNew)
 
 	var tokCurrent *mailToken
 	var textCurrent, htmlCurrent string
-	var dataCurrent EmailData
 	if hashCurrent != "" {
 		linkCurrent, err := a.actionLink(r, mailEmailChange, hashCurrent, mailEmailChange, referrer)
 		if err != nil {
@@ -535,13 +540,6 @@ func (a *api) sendEmailChange(ctx context.Context, tx querier, r *http.Request, 
 		tokCurrent = &mailToken{OTP: otpCurrent, Hash: hashCurrent, Link: linkCurrent, RedirectTo: referrer}
 		textCurrent, htmlCurrent = renderActionMail("Confirm your new email address",
 			"Follow the link below to confirm "+newEmail+" as your new email address.", linkCurrent, otpCurrent)
-		dataCurrent = EmailData{
-			Token:           otpCurrent,
-			TokenHash:       hashCurrent,
-			RedirectTo:      referrer,
-			EmailActionType: mailEmailChangeCurrent,
-			SiteURL:         siteURL,
-		}
 		discardNew := discard
 		discardCurrent := discardToken(u.ID, "email_change_token_current", "email_change_sent_at",
 			tokenTypeEmailChangeCurrent, hashCurrent)
@@ -557,24 +555,15 @@ func (a *api) sendEmailChange(ctx context.Context, tx querier, r *http.Request, 
 	// be sent both tokens are taken back.
 	if err := a.queueDelivery(ctx, tx, delivery{
 		send: func(ctx context.Context, q querier) error {
-			// send_email (external hook) owns delivery of BOTH the new-address
-			// and (when secure email change is on) the current-address
-			// confirmations.
-			handled, herr := a.sendEmailViaHook(ctx, q, u, dataNew)
-			if herr != nil {
+			// send_email (external hook) owns delivery when enabled.
+			if handled, herr := a.sendEmailViaHook(ctx, q, u, hookData); handled {
 				return herr
 			}
-			if !handled {
-				if err := a.deliver(ctx, newEmail, subject, textNew, htmlNew, "email change"); err != nil {
-					return err
-				}
+			if err := a.deliver(ctx, newEmail, subject, textNew, htmlNew, "email change"); err != nil {
+				return err
 			}
 			if tokCurrent == nil {
 				return nil
-			}
-			if handled {
-				_, herr := a.sendEmailViaHook(ctx, q, u, dataCurrent)
-				return herr
 			}
 			return a.deliver(ctx, u.Email, subject, textCurrent, htmlCurrent, "email change")
 		},

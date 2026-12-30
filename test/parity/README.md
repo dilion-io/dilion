@@ -17,7 +17,7 @@ is downgraded from **FAIL** to **KNOWN**; anything else fails the test.
 > | --- | --- | --- | --- |
 > | **default** (`PARITY_FLAGS=0`) | `compose.parity.yml` | **36 / 75 (48.0%)** | PASS · 68 KNOWN |
 > | **flagged** (`PARITY_FLAGS=1`) | `+ compose.parity.flags.yml` | **61 / 75 (81.3%)** | PASS · 100 KNOWN |
-> | **counterparts** (`PARITY_FLAGS=2`) | `+ compose.parity.counterparts.yml` | **70 / 75 (93.3%)** | PASS · 427 KNOWN |
+> | **counterparts** (`PARITY_FLAGS=2`) | `+ compose.parity.counterparts.yml` | **70 / 75 (93.3%)** | PASS · 428 KNOWN |
 >
 > The remaining five have no upstream counterpart to compare with. Most KNOWN
 > entries of the last profile are the same few differences in the `send_email`
@@ -296,7 +296,7 @@ Entries are harvested from the authoritative in-code notes (grep
 `Deviation|DILION-ONLY|DILION DEVIATION` across `internal/auth/*.go`) plus
 differences **observed empirically** during bring-up (e.g. `user_metadata` is not
 mirrored by Dilion; upstream's `/settings` reports `saml_private_key_next_configured:true`).
-Current catalogue: **59 entries.** An entry whose reason starts with "A gap" is
+Current catalogue: **56 entries.** An entry whose reason starts with "A gap" is
 one to fix rather than a choice.
 
 Config-neutralisable differences (autoconfirm default, refresh reuse interval,

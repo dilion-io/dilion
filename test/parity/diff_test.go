@@ -66,7 +66,7 @@ func TestDeviationKeysNarrowTheEntry(t *testing.T) {
 		diff  Diff
 		known bool
 	}{
-		{"authToken", Diff{Kind: "jwt-claim", Path: "amr[0].provider"}, true},
+		{"authSamlAcs", Diff{Kind: "jwt-claim", Path: "amr[0].provider"}, false},
 		{"authToken", Diff{Kind: "jwt-claim", Path: "amr[0].method"}, false},
 		{"authGetUser", Diff{Kind: "body", Path: "user_metadata.sub"}, true},
 		{"authGetUser", Diff{Kind: "body", Path: "user_metadata.full_name"}, false},

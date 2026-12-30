@@ -879,7 +879,10 @@ func (a *api) issueAccessToken(ctx context.Context, q querier, u *User, sessionI
 				return "", time.Time{}, internalServerError("Database error loading AMR claims").withInternal(cerr)
 			}
 		}
-		aal, amr := computeAAL(amrClaims)
+		aal, amr, aerr := sessionAssurance(ctx, q, u.ID, amrClaims)
+		if aerr != nil {
+			return "", time.Time{}, aerr
+		}
 		extra["session_id"] = sessionID
 		extra["aal"] = aal
 		extra["amr"] = amr

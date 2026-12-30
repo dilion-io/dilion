@@ -168,20 +168,6 @@ deviations:
     reason: Dilion has no phone MFA factor; upstream guards the update with factor.IsPhoneFactor().
     source: internal/auth/admin_factors.go:91
 
-  - id: aal-amr-sso-decoration
-    op: "*"
-    endpoint: "* (access tokens of SSO sessions)"
-    aspect: jwt-claim
-    field: amr
-    keys: [provider]
-    dilion: "the sso/saml amr entry has no provider member"
-    upstream: "adds provider: <sso provider id> to the sso/saml amr entry"
-    reason: >
-      A gap, not a choice: Supabase's documentation has RLS policies restrict rows
-      to one identity provider by reading amr[0].provider from the token, and such
-      a policy matches nothing on Dilion.
-    source: internal/auth/mfa_models.go:196
-
   # ---- OAuth 2.1 authorization server ---------------------------------------
   # The /.well-known/oauth-authorization-server document has the SAME base-URL and
   # advertised-alg deviations as /.well-known/openid-configuration (same handler,
@@ -651,18 +637,6 @@ deviations:
 
   # The send_email hook, compared as a request body: op sendEmailHook is the
   # harness's own name for it.
-  - id: hook-email-change-split
-    op: sendEmailHook
-    endpoint: "send_email hook payload"
-    aspect: body-field
-    field: number of calls
-    dilion: "one call per mail, email_change_new and email_change_current"
-    upstream: "one email_change call describing both mails (token, token_hash, token_new, token_hash_new)"
-    reason: >
-      A gap: a receiver written for upstream does not know the two action types. Handled in
-      readAddressChangeMail, since there is no pair of payloads to diff.
-    source: "internal/auth/mailflow.go:508"
-
   - id: hook-site-url
     op: sendEmailHook
     endpoint: "send_email hook payload"
@@ -672,19 +646,7 @@ deviations:
     upstream: "API_EXTERNAL_URL, the base of the auth API"
     reason: >
       A gap: receivers append /verify to site_url, which on Dilion misses the /auth/v1 mount.
-    source: "internal/auth/mailflow.go:515"
-
-  - id: hook-user-identities
-    op: sendEmailHook
-    endpoint: "send_email hook payload"
-    aspect: body-field
-    field: user.identities
-    keys: [length]
-    dilion: "user.identities is empty except on the signup request"
-    upstream: "user.identities is loaded"
-    reason: >
-      A gap: the user is read without its identities on these paths.
-    source: "empirical vs supabase/auth:v2.201.0 (internal/auth/mailflow.go)"
+    source: "internal/auth/mailflow.go:526"
 
   - id: hook-empty-members
     op: sendEmailHook

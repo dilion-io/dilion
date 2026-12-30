@@ -289,7 +289,10 @@ func (a *api) issueOAuthAccessToken(ctx context.Context, q querier, u *User, ses
 	if cerr != nil {
 		return "", time.Time{}, internalServerError("Database error loading AMR claims").withInternal(cerr)
 	}
-	aal, amr := computeAAL(amrClaims)
+	aal, amr, err := sessionAssurance(ctx, q, u.ID, amrClaims)
+	if err != nil {
+		return "", time.Time{}, err
+	}
 
 	extra := map[string]any{
 		"phone":         u.Phone,
@@ -323,7 +326,7 @@ func (a *api) issueOAuthAccessToken(ctx context.Context, q querier, u *User, ses
 	for k, v := range extra {
 		claims[k] = v
 	}
-	claims, err := a.runTokenClaimsHook(ctx, u.ID, claims, tokenAuthMethod("", amrClaims))
+	claims, err = a.runTokenClaimsHook(ctx, u.ID, claims, tokenAuthMethod("", amrClaims))
 	if err != nil {
 		return "", time.Time{}, err
 	}

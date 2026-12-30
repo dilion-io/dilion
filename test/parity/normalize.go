@@ -45,6 +45,7 @@ var volatileKeys = map[string]bool{
 	// tokens / secrets / one-time material
 	"access_token": true, "refresh_token": true, "provider_token": true,
 	"provider_refresh_token": true, "token": true, "token_hash": true,
+	"token_new": true, "token_hash_new": true,
 	"hashed_token": true, "confirmation_token": true, "recovery_token": true,
 	"email_change_token": true, "email_change_token_new": true,
 	"email_change_token_current": true, "reauthentication_token": true,
@@ -90,15 +91,16 @@ func Scrub(v any) any {
 		}
 		return out
 	case string:
-		return ssoProviderID.ReplaceAllString(t, "${1}"+scrubbed)
+		return mintedID.ReplaceAllString(t, "${1}"+scrubbed)
 	default:
 		return v
 	}
 }
 
-// ssoProviderID is the provider name of a SAML identity, "sso:" and the id the
-// provider got in this instance's database.
-var ssoProviderID = regexp.MustCompile(`^(sso:)[0-9a-f-]{36}$`)
+// mintedID is an id this instance's database gave out, under a key that also
+// holds plain values: a SAML identity's provider is "sso:<id>", and the provider
+// of its amr entry is the id alone.
+var mintedID = regexp.MustCompile(`^(sso:)?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 // NormalizeJSON unmarshals body and scrubs it. A body that is not JSON is
 // returned as its trimmed string form so text/redirect bodies still diff.

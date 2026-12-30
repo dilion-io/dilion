@@ -275,9 +275,14 @@ func mailFlows() []flow {
 				name: "request", method: "PUT", path: "/user", token: "cap:user", headers: jsonHdr(),
 				body: `{"email":"new-{{flow_email}}"}`, compare: compareFull, wantStatus: 200,
 			},
-			redeem("first-confirmation", "email_change", 200).prepared(readAddressChangeMail),
+			// The pairs are crossed: token_hash is the new address's, token the
+			// current one's.
+			inbox("mail", address, map[string]string{
+				"hash": "email_data.token_hash", "code": "email_data.token", "codenew": "email_data.token_new", "hashnew": "email_data.token_hash_new",
+			}),
+			redeem("first-confirmation", "email_change", 200),
 			getUser("address-unchanged", "cap:user", 200),
-			post("second-confirmation", "/verify", `{"type":"email_change","token_hash":"{{otherhash}}"}`, 200),
+			typed("second-confirmation", "email_change", "{{code}}", 200),
 			getUser("address-changed", "cap:user", 200),
 			passwordLogin("sign-in", "new-"+address, password, 200),
 		)},
@@ -326,27 +331,6 @@ func mailFlows() []flow {
 			post("attacker-signs-up", "/signup", `{"email":"{{flow_email}}","password":"`+password+`"}`, 200),
 		},
 	})
-}
-
-// readAddressChangeMail takes the two links of an address change out of the
-// mailbox: {{hash}} sent to the new address and {{otherhash}} to the current one.
-// Upstream describes both mails in one hook call, Dilion makes one call per mail
-// (deviation hook-email-change-split), so there is no payload to compare.
-func readAddressChangeMail(t *testing.T, s *flowSide) {
-	mails := s.fakes.takeMail(s.name, s.vars["flow_email"])
-	for _, mail := range mails {
-		switch getPath(mail, "email_data.email_action_type") {
-		case "email_change":
-			s.vars["hash"], s.vars["otherhash"] = getPath(mail, "email_data.token_hash"), getPath(mail, "email_data.token_hash_new")
-		case "email_change_new":
-			s.vars["hash"] = getPath(mail, "email_data.token_hash")
-		case "email_change_current":
-			s.vars["otherhash"] = getPath(mail, "email_data.token_hash")
-		}
-	}
-	if s.vars["hash"] == "" || s.vars["otherhash"] == "" {
-		t.Fatalf("%s: no pair of links in %d hook calls: %.2000s", s.name, len(mails), mails)
-	}
 }
 
 func (s step) renamed(name string) step { s.name = name; s.captureURL = nil; return s }
@@ -506,8 +490,10 @@ func samlFlows(t *testing.T) []flow {
 			metadata("metadata", "", "sp"),
 
 			start("start", domain, ""),
-			acs("sign-in", "").prepared(respond(shared, "sp", "sso")).capturingURL(tokens),
+			acs("sign-in", "").prepared(respond(shared, "sp", "sso")).
+				capturingURL(map[string]string{"user": "access_token", "refresh": "refresh_token"}),
 			getUser("user", "cap:user", 200),
+			post("refresh", "/token?grant_type=refresh_token", `{"refresh_token":"{{refresh}}"}`, 200).as("none"),
 			acs("response-replayed", ""),
 			acs("idp-initiated", "").prepared(respond(shared, "sp", "")).capturingURL(tokens),
 			getUser("same-user", "cap:user", 200),

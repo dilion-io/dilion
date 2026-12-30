@@ -921,6 +921,42 @@ func TestSAMLACSCreatesSSOUser(t *testing.T) {
 		t.Errorf("amr = %v, want a %q entry", amr, amrSSOSAML)
 	}
 
+	// ... and the provider, which RLS policies read: on this token, on a
+	// refreshed one, and for as long as the user has no other identity.
+	provided := func(token string) any {
+		t.Helper()
+		claims, err := env.tokens.Verify(context.Background(), token)
+		if err != nil {
+			t.Fatalf("verify access token: %v", err)
+		}
+		entries, _ := claims.Extra["amr"].([]any)
+		if len(entries) != 1 {
+			t.Fatalf("amr = %v, want one entry", entries)
+		}
+		return entries[0].(map[string]any)["provider"]
+	}
+	if got := provided(accessToken); got != provider.ID {
+		t.Errorf("amr[0].provider = %v, want %s", got, provider.ID)
+	}
+	refresh := func(token string) AccessTokenResponse {
+		t.Helper()
+		return decodeInto[AccessTokenResponse](t, env.do(t, http.MethodPost, "/token?grant_type=refresh_token",
+			map[string]any{"refresh_token": token}, ""), http.StatusOK)
+	}
+	refreshed := refresh(fragment.Get("refresh_token"))
+	if got := provided(refreshed.Token); got != provider.ID {
+		t.Errorf("amr[0].provider after a refresh = %v, want %s", got, provider.ID)
+	}
+	if err := insertIdentity(context.Background(), env.pool, claims.Subject, "github", "1", JSONMap{"sub": "1"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := provided(refresh(refreshed.RefreshToken).Token); got != nil {
+		t.Errorf("amr[0].provider = %v for a user with a second identity, want none", got)
+	}
+	if _, err := env.pool.Exec(context.Background(), `delete from auth.identities where user_id = $1 and provider = 'github'`, claims.Subject); err != nil {
+		t.Fatal(err)
+	}
+
 	// The user is an SSO user with the provider identity and the mapped claims.
 	ctx := context.Background()
 	user, err := findUserByID(ctx, env.pool, claims.Subject)
