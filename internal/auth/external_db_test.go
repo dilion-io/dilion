@@ -823,6 +823,7 @@ func TestOAuthCallbackPKCEReturnsCodeAndExchanges(t *testing.T) {
 	if session.Token == "" || session.User == nil || session.User.Email != "gina@example.com" {
 		t.Fatalf("unexpected session: %+v", session)
 	}
+	assertAMR(t, session.Token, AMRMethodOAuth)
 
 	// The code is single use.
 	again := env.do(t, http.MethodPost, "/token?grant_type=pkce",

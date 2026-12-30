@@ -1223,6 +1223,7 @@ func TestPKCESignupEndToEnd(t *testing.T) {
 	if session.Token == "" || session.User.Email != "pkce@example.com" {
 		t.Fatalf("pkce session = %+v", session)
 	}
+	assertAMR(t, session.Token, authMethodEmailSignup)
 	if session.User.EmailConfirmedAt == nil {
 		t.Error("the account was not confirmed by the PKCE verification")
 	}

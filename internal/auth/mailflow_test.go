@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 // timeAt is a terse UTC constructor for the table-driven cases below.
@@ -205,6 +207,33 @@ func TestAuthMethodForVerifyType(t *testing.T) {
 	}
 	if _, err := authMethodForVerifyType("nonsense"); err == nil {
 		t.Error("unknown verification type accepted")
+	}
+}
+
+// The method a flow began with is the one its session reports, whether or not
+// the client used PKCE.
+func TestAMRForAuthMethod(t *testing.T) {
+	for _, method := range []string{
+		"oauth", "sso/saml", "otp", "magiclink", "recovery", "invite", "email/signup", "email_change",
+	} {
+		if got, err := amrForAuthMethod(method); err != nil || got != method {
+			t.Errorf("amrForAuthMethod(%q) = %q, %v", method, got, err)
+		}
+	}
+	if got, err := amrForAuthMethod("nonsense"); err == nil {
+		t.Errorf("unknown method accepted as %q", got)
+	}
+}
+
+// assertAMR checks that token carries exactly one amr entry, for method.
+func assertAMR(t *testing.T, token, method string) {
+	t.Helper()
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
+		t.Fatalf("parse access token: %v", err)
+	}
+	if got := amrMethodsOf(t, claims); !equalMethods(got, []string{method}) {
+		t.Errorf("amr = %v, want [%s]", got, method)
 	}
 }
 

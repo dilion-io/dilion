@@ -372,7 +372,11 @@ func (a *api) pkceGrant(w http.ResponseWriter, r *http.Request) error {
 			return internalServerError("Error consuming flow state").withInternal(err)
 		}
 
-		session, err = a.grantSession(ctx, tx, user, r, amrForAuthMethod(fs.AuthenticationMethod))
+		amr, err := amrForAuthMethod(fs.AuthenticationMethod)
+		if err != nil {
+			return err
+		}
+		session, err = a.grantSession(ctx, tx, user, r, amr)
 		if err == nil {
 			// External-OAuth flows park the provider tokens on the flow state;
 			// the PKCE exchange is the only place they can reach the client
@@ -389,22 +393,15 @@ func (a *api) pkceGrant(w http.ResponseWriter, r *http.Request) error {
 }
 
 // amrForAuthMethod maps a flow state's authentication method to the `amr` method
-// recorded on the access token. Everything the email lifecycle produces is an
-// OTP-class sign-in upstream (models.OTP), except an explicit password signup.
-func amrForAuthMethod(authMethod string) string {
+// recorded on the access token. The two share upstream's vocabulary
+// (models.ParseAuthenticationMethod then AuthenticationMethod.String), so the
+// method carries over as is; an unknown one is an error, as it is upstream.
+func amrForAuthMethod(authMethod string) (string, error) {
 	switch authMethod {
-	case authMethodEmailSignup:
-		return "otp"
-	case authMethodMagicLink:
-		return "magiclink"
-	case authMethodRecovery:
-		return "recovery"
-	case authMethodInvite:
-		return "invite"
-	case authMethodEmailChange:
-		return "email_change"
-	case authMethodSSOSAML:
-		return AMRMethodSSOSAML
+	case authMethodEmailSignup, authMethodMagicLink, authMethodRecovery,
+		authMethodEmailChange, authMethodOTP, authMethodInvite,
+		authMethodOAuth, authMethodSSOSAML:
+		return authMethod, nil
 	}
-	return "otp"
+	return "", internalServerError("unsupported authentication method %q", authMethod)
 }
