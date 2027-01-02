@@ -2097,6 +2097,35 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /auth/v1/admin/users/{user_id}/sessions:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    delete:
+      tags: [Admin]
+      operationId: authAdminUserSessionsDelete
+      summary: Sign a user out everywhere
+      description: |
+        Dilion extension: upstream has no such endpoint. Ends every session of the named user in
+        this instance, those of OAuth applications included, and answers `204` whether or not there
+        were any. Their refresh tokens stop working, and so do their access tokens on this API; a
+        server that only checks the JWT signature accepts an access token until it expires.
+
+        The account is untouched, so the user may sign in again. To keep them out, set
+        `ban_duration` with `PUT /admin/users/{user_id}`, which ends the sessions as well.
+
+        Requires a `service_role` JWT **or** a user access token holding `users.admin`.
+      responses:
+        '204':
+          description: Signed out.
+        '401':
+          $ref: '#/components/responses/NoAuthorization'
+        '403':
+          $ref: '#/components/responses/NotAdmin'
+        '404':
+          $ref: '#/components/responses/UserNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /auth/v1/admin/users/{user_id}/passkeys:
     parameters:
       - $ref: '#/components/parameters/UserId'
