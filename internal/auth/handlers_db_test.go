@@ -129,15 +129,7 @@ func applySchema(t *testing.T, pool *pgxpool.Pool) {
 	const prereqs = `
 		create extension if not exists pgcrypto;
 		create schema if not exists auth;
-		create schema if not exists dilion_privacy;
-		create table if not exists dilion_privacy.outbox (
-			id uuid primary key default gen_random_uuid(),
-			event_type text not null,
-			aggregate_id text not null,
-			payload jsonb not null,
-			created_at timestamptz not null default now(),
-			published_at timestamptz
-		);`
+		create schema if not exists dilion_privacy;`
 	if _, err := pool.Exec(ctx, prereqs); err != nil {
 		t.Fatalf("create test prerequisites: %v", err)
 	}
@@ -152,6 +144,8 @@ func applySchema(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatal("no auth migrations found")
 	}
 	sort.Strings(files)
+	// Deleting an account and creating it again write to the privacy tables.
+	files = append(files, filepath.Join("..", "..", "migrations", "0200_privacy.sql"))
 	for _, path := range files {
 		sql, rerr := os.ReadFile(path)
 		if rerr != nil {

@@ -19,6 +19,10 @@ const (
 	EventReconfirmDue = "consent.reconfirm_due"
 )
 
+// errEventWithdrawn reports that an event was withdrawn between being claimed
+// and being acted on: the deleted account was created again.
+var errEventWithdrawn = errors.New("privacy: outbox event withdrawn")
+
 type outboxRow struct {
 	ID          string
 	EventType   string
@@ -145,8 +149,12 @@ func (e *Engine) handleUserDeleted(ctx context.Context, r outboxRow) (bool, erro
 		Immediate:      false,
 		IdempotencyKey: "outbox:" + r.ID,
 		RequestedBy:    p.RequestedBy,
+		outboxID:       r.ID,
 	})
 	switch {
+	case errors.Is(err, errEventWithdrawn):
+		e.log.Info("user.deleted withdrawn: the account was created again", "outbox_id", r.ID, "user_id", userID)
+		return true, nil
 	case errors.Is(err, ErrConflict), errors.Is(err, ErrIdempotencyReplay):
 		return true, nil // lost a race; the request exists
 	case err != nil:
