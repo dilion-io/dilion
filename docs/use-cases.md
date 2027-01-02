@@ -96,6 +96,13 @@ curl -H "Authorization: Bearer $KEY" \
 - `DELETE /auth/v1/admin/users/{id}`(Supabase 호환)도 outbox를 통해 같은 DELETION 요청을
   생성합니다 — 기존 supabase-js 코드의 admin 삭제가 자동으로 컴플라이언스 파이프라인을
   탑니다(§2.5).
+- 유예기간 안에 같은 user id로 계정이 다시 만들어지면(`LinkBySubject` 로그인, 또는 `id`를
+  지정한 `POST /admin/users`) 계정 삭제가 만든 요청은 자동으로 `CANCELED`가 되고, 아직
+  파기되지 않은 이전 프로필과 동의 기록은 새 계정에 이어집니다. 본인이나 운영자가
+  `/privacy/v1`로 직접 접수한 요청은 취소되지 않습니다. 파기가 이미 시작됐다면 끝날 때까지
+  계정을 만들 수 없습니다(409).
+- 개인정보를 지우지 않고 로그아웃만 시키려면 `DELETE /auth/v1/admin/users/{id}/sessions`를,
+  다시 들어오지 못하게 하려면 `PUT /auth/v1/admin/users/{id}`의 `ban_duration`을 쓰세요.
 - legal hold가 걸린 사용자의 요청은 파기 시점에 `MANUAL_REVIEW`로 보류됩니다(§2.9).
 
 ---

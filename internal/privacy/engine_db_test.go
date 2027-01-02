@@ -753,6 +753,37 @@ func TestLegalHoldGatesPipelineAndResumes(t *testing.T) {
 	}
 }
 
+// The account is created again while a worker holds its deletion event: auth
+// publishes the event under the worker, which must then create no request.
+func TestOutboxUserDeletedWithdrawnAfterClaim(t *testing.T) {
+	env := newTestEngine(t, "")
+	user := env.newUser(t)
+	if _, err := env.pool.Exec(env.ctx, `insert into dilion_privacy.outbox (event_type, aggregate_id, payload)
+		values ('user.deleted', $1, '{}')`, user); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := env.e.claimOutboxEvent(env.ctx, []string{})
+	if err != nil || claimed == nil {
+		t.Fatalf("claim = %v, %v", claimed, err)
+	}
+	if _, err := env.pool.Exec(env.ctx,
+		`update dilion_privacy.outbox set published_at = now() where id = $1::uuid`, claimed.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if handled, err := env.e.handleUserDeleted(env.ctx, *claimed); err != nil || !handled {
+		t.Fatalf("handleUserDeleted = %v, %v; want handled", handled, err)
+	}
+	var requests int
+	if err := env.pool.QueryRow(env.ctx, `select count(*) from dilion_privacy.personal_data_requests
+		where user_id = $1::uuid`, user).Scan(&requests); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 0 {
+		t.Errorf("a withdrawn event created %d requests, want 0", requests)
+	}
+}
+
 func TestOutboxUserDeletedCreatesRequest(t *testing.T) {
 	env := newTestEngine(t, "")
 	user := env.newUser(t)

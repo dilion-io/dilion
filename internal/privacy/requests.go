@@ -178,6 +178,19 @@ func (e *Engine) CreateRequest(ctx context.Context, in CreateRequestInput) (*Req
 		if active {
 			return nil, ErrConflict
 		}
+		if in.outboxID != "" {
+			// Locked until the request is committed, so that the account being
+			// created again meanwhile either withdraws the event before this or
+			// finds the request (auth's withdrawAccountDeletion).
+			var pending bool
+			if err := tx.QueryRow(ctx, `select published_at is null from dilion_privacy.outbox
+				where id = $1::uuid for update`, in.outboxID).Scan(&pending); err != nil {
+				return nil, fmt.Errorf("privacy: outbox event recheck: %w", err)
+			}
+			if !pending {
+				return nil, errEventWithdrawn
+			}
+		}
 		requestDB = tx
 	}
 

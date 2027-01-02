@@ -402,6 +402,8 @@ func (a *api) determineAccountLinking(ctx context.Context, tx querier, emails []
 // A soft-deleted user under that id is refused rather than revived. A user
 // that was hard-deleted, including by an erasure, is created again under the
 // same id: the provider still vouches for it, and it is the provider's id.
+// An erasure still waiting for its grace period to end is withdrawn then, and
+// one under way refuses the sign-in (withdrawAccountDeletion).
 func (a *api) linkBySubject(ctx context.Context, tx querier, sub string, candidate providerEmail, aud string) (accountLinkingResult, error) {
 	if _, err := uuid.Parse(sub); err != nil {
 		return accountLinkingResult{}, internalServerError(
@@ -499,6 +501,8 @@ func (a *api) createAccountFromExternalIdentity(ctx context.Context, tx pgx.Tx, 
 		id := decision.NewUserID
 		if id == "" {
 			id = uuid.NewString()
+		} else if err = a.withdrawAccountDeletion(r, tx, id); err != nil {
+			return nil, false, err
 		}
 		user, err = insertUser(ctx, tx, newUserParams{
 			ID:           id,

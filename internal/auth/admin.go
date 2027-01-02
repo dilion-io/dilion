@@ -296,6 +296,11 @@ func (a *api) adminCreateUser(w http.ResponseWriter, r *http.Request) error {
 
 	var user *User
 	if err := a.inTx(ctx, func(tx pgx.Tx) error {
+		if params.ID != "" {
+			if werr := a.withdrawAccountDeletion(r, tx, id); werr != nil {
+				return werr
+			}
+		}
 		var cerr error
 		user, cerr = insertUser(ctx, tx, newUserParams{
 			ID:                id,

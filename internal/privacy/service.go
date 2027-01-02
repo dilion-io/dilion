@@ -65,6 +65,10 @@ type CreateRequestInput struct {
 	Immediate      bool   // 즉시 파기 경로 (§2.9): grace 생략, scheduled_at = now
 	IdempotencyKey string // optional
 	RequestedBy    string // actor id (audit용)
+
+	// outboxID is the user.deleted event the request comes from. The request
+	// is only created while that event is unpublished: see errEventWithdrawn.
+	outboxID string
 }
 
 type ConsentState struct {
