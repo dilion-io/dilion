@@ -58,7 +58,7 @@ func testPool(t *testing.T) *pgxpool.Pool {
 // migrationFiles are the 03xx migrations this package's schema depends on:
 // 0300 (RBAC + audit tables), 0301 (audit reason column), 0302 (the pii.write
 // builtin permission and its role bundles), 0303 (users.admin), 0304
-// (consents.write), 0305 (roles.manage).
+// (consents.write), 0305 (roles.manage), 0308 (workspaces.manage).
 var migrationFiles = []string{
 	"../../migrations/0300_iam_audit.sql",
 	"../../migrations/0301_audit_reason.sql",
@@ -68,6 +68,7 @@ var migrationFiles = []string{
 	"../../migrations/0305_roles_manage_permission.sql",
 	"../../migrations/0306_auth_settings_permission.sql",
 	"../../migrations/0307_api_key_creator_type.sql",
+	"../../migrations/0308_workspaces_manage_permission.sql",
 }
 
 // applyMigration runs them under an advisory lock: `create schema if not

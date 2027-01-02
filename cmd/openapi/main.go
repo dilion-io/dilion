@@ -54,6 +54,7 @@ func Document() ([]byte, error) {
 	// enough to describe every route.
 	api.RegisterPrivacyAPI(humaAPI, nil, api.Deps{})
 	api.RegisterIAMAPI(humaAPI, api.Deps{})
+	api.RegisterWorkspaceAPI(humaAPI, nil, api.Deps{})
 
 	doc, err := humaAPI.OpenAPI().YAML()
 	if err != nil {

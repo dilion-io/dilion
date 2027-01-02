@@ -185,6 +185,7 @@ CLI 설치와 workflow secret 설정은 [README 번역 자동화](docs/readme-tr
 - [OPAQUE](docs/opaque.md): 서버 설정, 인증 흐름, 키 관리
 - [SDK](js/packages/auth-js/README.md): Supabase 클라이언트 연결과 OPAQUE API
 - [다중 instance와 replica](docs/multi-instance.md): 연결 수, PgBouncer, 백그라운드 작업의 조율
+- [workspace](docs/workspaces.md): DB 하나로 여러 workspace 운영, 역할, RLS, workspace별 로그아웃
 - [API 규약](docs/api-conventions.md): API 변경과 OpenAPI 생성 절차
 - [설계](project.md) · [개발 계획](PLAN.md): 설계 배경과 구현 계획
 

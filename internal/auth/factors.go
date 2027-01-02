@@ -535,6 +535,9 @@ func (a *api) finalizeFactorVerification(w http.ResponseWriter, r *http.Request,
 	if err := a.inTx(ctx, func(tx pgx.Tx) error {
 		now := a.now()
 
+		if err := lockUserSessions(ctx, tx, mc.user.ID); err != nil {
+			return internalServerError("Database error locking user").withInternal(err)
+		}
 		if err := verifyChallenge(ctx, tx, challenge.ID, now); err != nil {
 			return internalServerError("Database error verifying challenge").withInternal(err)
 		}
@@ -670,6 +673,9 @@ func (a *api) downgradeAndDeleteFactor(ctx context.Context, tx querier, factor *
 	method, merr := factor.amrMethod()
 	if merr != nil {
 		return internalServerError("Error resolving AMR method").withInternal(merr)
+	}
+	if err := lockUserSessions(ctx, tx, factor.UserID); err != nil {
+		return internalServerError("Database error locking user").withInternal(err)
 	}
 	if err := deleteAMRClaimForFactorSessions(ctx, tx, factor.UserID, factor.ID, method); err != nil {
 		return internalServerError("Database error downgrading sessions").withInternal(err)

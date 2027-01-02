@@ -144,6 +144,9 @@ type requestInfo struct {
 	RequestID string
 	IP        string
 	UserAgent string
+	// Member is set when the caller acts as a member of the workspace in the
+	// path, by that membership alone (workspaceGuard).
+	Member bool
 	// SessionID is the self-service caller's session (the token's session_id
 	// claim), whose assurance deletion checks in the database.
 	SessionID string

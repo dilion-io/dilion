@@ -80,6 +80,14 @@ const (
 	ActionIAMRead        = "IAM_READ"
 	ActionServiceRoleUse = "SERVICE_ROLE_USED"
 
+	// WORKSPACE_*: workspaces within one database (/workspace/v1). The
+	// resource names the workspace, the manifest the member concerned.
+	ActionWorkspaceRead            = "WORKSPACE_READ"
+	ActionWorkspaceChanged         = "WORKSPACE_CHANGED"
+	ActionWorkspaceMemberChanged   = "WORKSPACE_MEMBER_CHANGED"
+	ActionWorkspaceSessionCreated  = "WORKSPACE_SESSION_CREATED"
+	ActionWorkspaceSessionsRevoked = "WORKSPACE_SESSIONS_REVOKED"
+
 	ActionPermissionDenied = "PERMISSION_DENIED"
 )
 

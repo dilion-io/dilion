@@ -336,6 +336,7 @@ roles.manage                # role·permission 정의, role 할당/회수
 audit.read                  # 감사 로그 열람 (쓰기 permission은 존재하지 않음)
 users.admin                 # /auth/v1/admin/* (Supabase 호환 관리 표면)
 auth.settings.manage        # 훅·커스텀/SSO provider·OAuth 클라이언트 (owner 전용)
+workspaces.manage           # workspace 생성/삭제, 멤버 추가 (docs/workspaces.md)
 ```
 
 - 내장 role 번들: `viewer`(users.read) / `support`(+ pii.read) / `privacy-officer`(+ requests·holds·export) / `security-admin`(+ audit.read, keys, roles) / `owner`(전부). 내장 role은 수정할 수 없고, 사용자 정의 role은 `PATCH /iam/v1/roles/{id}`로 권한을 교체할 수 있습니다.

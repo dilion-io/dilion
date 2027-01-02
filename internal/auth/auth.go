@@ -936,7 +936,13 @@ func (a *api) issueAccessToken(ctx context.Context, q querier, u *User, sessionI
 		claims[k] = v
 	}
 
-	claims, err := a.runTokenClaimsHook(ctx, u.ID, claims, authMethod)
+	bound, err := a.sessionWorkspace(ctx, q, sessionID)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	a.setWorkspaceClaims(claims, bound)
+
+	claims, err = a.runTokenClaimsHook(ctx, u.ID, claims, authMethod)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -958,6 +964,7 @@ func (a *api) issueAccessToken(ctx context.Context, q querier, u *User, sessionI
 		}
 		claims = out.Claims
 	}
+	a.setWorkspaceClaims(claims, bound)
 
 	token, err := ts.Sign(ctx, ports.Claims{
 		Subject:   u.ID,

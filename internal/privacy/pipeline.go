@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/dilion-io/dilion/httpapi"
+	"github.com/dilion-io/dilion/internal/workspace"
 	"github.com/dilion-io/dilion/ports"
 )
 
@@ -546,6 +547,9 @@ func (e *Engine) stepAccount(ctx context.Context, rc *runCtx, _ ErasureAction) (
 			where actor_id = $1 and revoked_at is null`, rc.UserID, e.now()); err != nil {
 			return "", false, err
 		}
+	}
+	if err := workspace.RemoveUser(ctx, e.pool, rc.UserID); err != nil {
+		return "", false, err
 	}
 	// The blind search index (search.go) must not outlive the document — its
 	// tokens are keyed hashes of the erased values.

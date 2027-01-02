@@ -455,6 +455,9 @@ func (a *api) logout(w http.ResponseWriter, r *http.Request) error {
 		if sessionID != "" {
 			switch scope {
 			case "local":
+				if err := a.endContinuations(ctx, tx, user.ID, sessionID); err != nil {
+					return internalServerError("Error logging out user").withInternal(err)
+				}
 				if err := deleteSession(ctx, tx, sessionID); err != nil {
 					return internalServerError("Error logging out user").withInternal(err)
 				}

@@ -1,4 +1,4 @@
-# Dilion API 규약 (/privacy/v1, /iam/v1)
+# Dilion API 규약 (/privacy/v1, /iam/v1, /workspace/v1)
 
 frontend codegen(openapi.yaml 기반)에 영향을 주는 모든 규칙. `/auth/v1/*`는 Supabase Auth 호환 표면이므로 이 규약의 적용 대상이 아니다(upstream 계약을 따름).
 
@@ -17,7 +17,7 @@ frontend codegen(openapi.yaml 기반)에 영향을 주는 모든 규칙. `/auth/
 
 ## Resource identifier
 
-- Dilion 소유 리소스 ID: `<prefix>_<32 hex>` (`^[a-z]{2,4}_[0-9a-f]{32}$`), 예: `pr_`, `dst_`, `hold_`, `role_`, `key_`, `evt_`. `httpapi.NewID(prefix)` 사용.
+- Dilion 소유 리소스 ID: `<prefix>_<32 hex>` (`^[a-z]{2,4}_[0-9a-f]{32}$`), 예: `pr_`, `dst_`, `hold_`, `role_`, `key_`, `evt_`, `ws_`. `httpapi.NewID(prefix)` 사용.
 - 사용자 식별자는 예외적으로 **bare UUID** (Supabase 호환 canonical `user_id`).
 - API key 원문 토큰: `dk_<48 random url-safe>` — 발급 응답에서 1회만 노출.
 
