@@ -2,6 +2,7 @@ package dilion
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -96,6 +97,45 @@ func TestWorkspaceMemberCannotProbe(t *testing.T) {
 		e.want(403, "POST", memberPath(ws, target)+"/logout", in.Access, nil, nil)
 		e.want(403, "DELETE", memberPath(ws, target), in.Access, nil, nil)
 		e.want(403, "PATCH", memberPath(ws, target), in.Access, map[string]any{"role": "ADMIN"}, nil)
+	}
+}
+
+// Entering B from a session of A while A signs the user out: the new session
+// must still go back to the sign-in, not to the session that is ending.
+func TestWorkspaceOriginSurvivesLogoutOfSource(t *testing.T) {
+	e := newWorkspaceEnv(t, nil)
+	user := e.signup()
+	a, b := e.workspace(user.User.ID, nil), e.workspace(user.User.ID, nil)
+	signIn := e.claims(user.Access)["session_id"]
+	entered := 0
+	for i := range 40 {
+		inA := e.enter(a, user.Access)
+		var wg sync.WaitGroup
+		var n atomic.Int32
+		for range 5 {
+			wg.Go(func() {
+				switch code := e.do("POST", "/workspace/v1/workspaces/"+b+"/sessions", inA.Access, nil, nil); code {
+				case 201:
+					n.Add(1)
+				case 401:
+				default:
+					t.Errorf("enter = %d", code)
+				}
+			})
+		}
+		time.Sleep(time.Duration(i%10) * 200 * time.Microsecond)
+		e.want(200, "POST", memberPath(a, user.User.ID)+"/logout", e.admin, nil, nil)
+		wg.Wait()
+		entered += int(n.Load())
+	}
+	var lost int
+	if err := e.pool.QueryRow(context.Background(), `select count(*) from dilion_workspace.sessions
+		where user_id = $1::uuid and origin_session_id <> $2::uuid`, user.User.ID, signIn).Scan(&lost); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d of 200 entries won", entered)
+	if lost != 0 {
+		t.Errorf("%d of %d sessions lost their sign-in", lost, entered)
 	}
 }
 

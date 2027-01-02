@@ -80,7 +80,10 @@ func (m *Mount) GrantWorkspaceSession(ctx context.Context, req WorkspaceSessionR
 		if err != nil {
 			return err
 		}
-		from, err := findSessionByID(ctx, tx, req.SessionID)
+		// Shared as well: if it is a workspace's, signing out of that workspace
+		// does not wait for the user row, and would take the record of the
+		// sign-in it goes back to (BindSession) from under this transaction.
+		from, err := scanSession(tx.QueryRow(ctx, sessionByIDSQL+` for share`, req.SessionID))
 		if isNoRows(err) {
 			return ErrSessionNotFound
 		}
