@@ -459,10 +459,11 @@ func deleteSession(ctx context.Context, q querier, id string) error {
 	return err
 }
 
-// lockUserSessions makes a deletion of several sessions wait for a session
-// that is being started from one of them (GrantWorkspaceSession), which shares
-// this row. Without it that session, not yet visible to the delete, would
-// survive a sign-out. Ordinary sign-ins are not held up.
+// lockUserSessions makes a change to several of a user's sessions wait for one
+// that is being started from another (GrantWorkspaceSession), which shares
+// this row. Without it that session, not yet visible to the change, would
+// survive a sign-out or keep an assurance level just taken away. Ordinary
+// sign-ins are not held up. Take it before touching any session.
 func lockUserSessions(ctx context.Context, q querier, userID string) error {
 	_, err := q.Exec(ctx, `select 1 from auth.users where id = $1::uuid for no key update`, userID)
 	return err

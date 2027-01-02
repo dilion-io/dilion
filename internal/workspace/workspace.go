@@ -17,12 +17,14 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -81,10 +83,13 @@ type Membership struct {
 	Role Role
 }
 
-// Caller is who asks for a change to a workspace's members. The zero Caller is
-// an operator (service_role, or a holder of workspaces.manage) and may do
-// anything; otherwise UserID's role in the workspace decides.
-type Caller struct{ UserID string }
+// Caller is who asks about or changes a workspace's members. An Operator
+// (service_role, or a holder of workspaces.manage) may do anything; otherwise
+// UserID's role in the workspace decides. The zero Caller may do nothing.
+type Caller struct {
+	Operator bool
+	UserID   string
+}
 
 // Binding is the workspace a session is bound to and the user's current role
 // there.
@@ -152,13 +157,38 @@ func ShareMember(ctx context.Context, tx Querier, workspaceID, userID string) (R
 	return r, nil
 }
 
-// BindSession ties a session to a workspace its user belongs to.
-func BindSession(ctx context.Context, tx Querier, sessionID, workspaceID, userID string) error {
-	if _, err := tx.Exec(ctx, `insert into dilion_workspace.sessions (session_id, workspace_id, user_id)
-		values ($1::uuid, $2, $3::uuid)`, sessionID, workspaceID, userID); err != nil {
+// BindSession ties a session started from the session from to a workspace its
+// user belongs to. Its origin is the sign-in from goes back to.
+func BindSession(ctx context.Context, tx Querier, sessionID, from, workspaceID, userID string) error {
+	if _, err := tx.Exec(ctx, `insert into dilion_workspace.sessions (session_id, workspace_id, user_id, origin_session_id)
+		values ($1::uuid, $2, $3::uuid, coalesce(
+			(select origin_session_id from dilion_workspace.sessions where session_id = $4::uuid), $4::uuid))`,
+		sessionID, workspaceID, userID, from); err != nil {
 		return fmt.Errorf("workspace: bind session: %w", err)
 	}
 	return nil
+}
+
+// EndContinuations ends the workspace sessions that go back to the sign-in
+// sessionID. The caller holds the user row and ends the sign-in itself.
+func EndContinuations(ctx context.Context, tx Querier, sessionID string) error {
+	_, err := deleteSessions(ctx, tx, `select session_id from dilion_workspace.sessions
+		where origin_session_id = $1::uuid`, sessionID)
+	return err
+}
+
+// EndSignIn ends the sign-in sessionID goes back to (or is) and every
+// workspace session that continues it: whoever stole one of them may hold them
+// all. The caller holds the user row.
+func EndSignIn(ctx context.Context, tx Querier, sessionID string) error {
+	var origin string
+	if err := tx.QueryRow(ctx, `select coalesce((select origin_session_id from dilion_workspace.sessions
+		where session_id = $1::uuid), $1::uuid)::text`, sessionID).Scan(&origin); err != nil {
+		return err
+	}
+	_, err := deleteSessions(ctx, tx, `select $1::uuid union
+		select session_id from dilion_workspace.sessions where origin_session_id = $1::uuid`, origin)
+	return err
 }
 
 // RemoveUser ends every membership of an account that is being deleted or
@@ -169,8 +199,8 @@ func RemoveUser(ctx context.Context, q Querier, userID string) error {
 	if err := q.QueryRow(ctx, `select to_regclass('dilion_workspace.members') is not null`).Scan(&exists); err != nil || !exists {
 		return err
 	}
-	if _, err := q.Exec(ctx, `delete from auth.sessions where id in (
-		select session_id from dilion_workspace.sessions where user_id = $1::uuid)`, userID); err != nil {
+	if _, err := deleteSessions(ctx, q, `select session_id from dilion_workspace.sessions
+		where user_id = $1::uuid`, userID); err != nil {
 		return err
 	}
 	_, err := q.Exec(ctx, `delete from dilion_workspace.members where user_id = $1::uuid`, userID)
@@ -220,7 +250,9 @@ func (s *Service) Create(ctx context.Context, name, ownerID string) (Workspace, 
 			return terr
 		}
 		if ownerID != "" {
-			_, terr = insertMember(ctx, tx, w.ID, ownerID, RoleOwner)
+			if _, terr = insertMember(ctx, tx, w.ID, ownerID, RoleOwner); errors.Is(terr, ErrNotFound) {
+				terr = fmt.Errorf("%w: the owner has no account", ErrInvalid)
+			}
 		}
 		return terr
 	})
@@ -270,16 +302,20 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 			`select 1 from auth.users where id in (
 				select user_id from dilion_workspace.members where workspace_id = $1) order by id for share`,
 			`select 1 from dilion_workspace.members where workspace_id = $1 order by user_id for update`,
-			`delete from auth.sessions where id in (
-				select session_id from dilion_workspace.sessions where workspace_id = $1)`,
-			`delete from dilion_workspace.members where workspace_id = $1`,
-			`delete from dilion_workspace.workspaces where id = $1`,
 		} {
 			if _, err := tx.Exec(ctx, q, id); err != nil {
 				return err
 			}
 		}
-		return nil
+		if _, err := deleteSessions(ctx, tx, `select session_id from dilion_workspace.sessions
+			where workspace_id = $1`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from dilion_workspace.members where workspace_id = $1`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `delete from dilion_workspace.workspaces where id = $1`, id)
+		return err
 	}))
 }
 
@@ -317,7 +353,7 @@ func (s *Service) ListMembers(ctx context.Context, by Caller, workspaceID string
 	if err != nil {
 		return httpapi.Page[Member]{}, err
 	}
-	if by.UserID != "" {
+	if !by.Operator {
 		role, err := memberRole(ctx, pool, workspaceID, by.UserID)
 		if err != nil {
 			return httpapi.Page[Member]{}, wrap("list members", err)
@@ -401,7 +437,7 @@ func (s *Service) RemoveMember(ctx context.Context, by Caller, workspaceID, user
 				return err
 			}
 		}
-		if _, err := deleteSessions(ctx, tx, workspaceID, userID); err != nil {
+		if _, err := deleteSessions(ctx, tx, memberSessions, workspaceID, userID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `delete from dilion_workspace.members
@@ -419,7 +455,7 @@ func (s *Service) RevokeSessions(ctx context.Context, by Caller, workspaceID, us
 			return ErrForbidden
 		}
 		var err error
-		n, err = deleteSessions(ctx, tx, workspaceID, userID)
+		n, err = deleteSessions(ctx, tx, memberSessions, workspaceID, userID)
 		return err
 	})
 	return n, wrap("revoke sessions", err)
@@ -441,10 +477,15 @@ func (s *Service) changeMember(ctx context.Context, by Caller, workspaceID, user
 			return err
 		}
 		callerRole := RoleOwner
-		if by.UserID != "" {
+		if !by.Operator {
 			var err error
 			if callerRole, err = memberRole(ctx, tx, workspaceID, by.UserID); err != nil {
 				return err
+			}
+			// Before looking the target up: a member may not list the others,
+			// so neither may the answer say who is one.
+			if callerRole == RoleMember && by.UserID != userID {
+				return ErrForbidden
 			}
 		}
 		if _, err := tx.Exec(ctx, `select 1 from auth.users where id = $1::uuid for share`, userID); err != nil {
@@ -464,6 +505,9 @@ func (s *Service) changeMember(ctx context.Context, by Caller, workspaceID, user
 }
 
 func memberRole(ctx context.Context, q Querier, workspaceID, userID string) (Role, error) {
+	if userID == "" {
+		return "", ErrForbidden
+	}
 	var r Role
 	err := q.QueryRow(ctx, `select role from dilion_workspace.members
 		where workspace_id = $1 and user_id = $2::uuid`, workspaceID, userID).Scan(&r)
@@ -485,12 +529,21 @@ func requireOtherOwner(ctx context.Context, tx pgx.Tx, workspaceID, userID strin
 	return nil
 }
 
-// deleteSessions deletes the sessions themselves; their refresh tokens and
-// bindings cascade.
-func deleteSessions(ctx context.Context, tx pgx.Tx, workspaceID, userID string) (int64, error) {
-	tag, err := tx.Exec(ctx, `delete from auth.sessions where id in (
-		select session_id from dilion_workspace.sessions
-		where workspace_id = $1 and user_id = $2::uuid)`, workspaceID, userID)
+const memberSessions = `select session_id from dilion_workspace.sessions
+	where workspace_id = $1 and user_id = $2::uuid`
+
+// deleteSessions deletes the sessions ids selects; their refresh tokens and
+// bindings cascade. ids is one of this package's own queries.
+//
+// The refresh tokens are locked first because that is the order a refresh
+// takes: its token, then the session. Deleting the session first would leave
+// the two waiting for each other.
+func deleteSessions(ctx context.Context, q Querier, ids string, args ...any) (int64, error) {
+	if _, err := q.Exec(ctx, `select 1 from auth.refresh_tokens
+		where session_id in (`+ids+`) order by id for update`, args...); err != nil {
+		return 0, err
+	}
+	tag, err := q.Exec(ctx, `delete from auth.sessions where id in (`+ids+`)`, args...)
 	return tag.RowsAffected(), err
 }
 
@@ -541,7 +594,7 @@ func list[T any](ctx context.Context, s *Service, p httpapi.ListParams, sql stri
 	scan func(pgx.Rows) (T, error), key func(T) string) (httpapi.Page[T], error) {
 	page := httpapi.Page[T]{Items: []T{}}
 	after, err := base64.RawURLEncoding.DecodeString(p.Cursor)
-	if err != nil {
+	if err != nil || !utf8.Valid(after) || bytes.IndexByte(after, 0) >= 0 {
 		return page, fmt.Errorf("%w: malformed cursor", ErrInvalid)
 	}
 	pool, err := s.pools(ctx)

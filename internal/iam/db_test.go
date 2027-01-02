@@ -67,8 +67,8 @@ var migrationFiles = []string{
 	"../../migrations/0304_consents_write_permission.sql",
 	"../../migrations/0305_roles_manage_permission.sql",
 	"../../migrations/0306_auth_settings_permission.sql",
-	"../../migrations/0308_workspaces_manage_permission.sql",
 	"../../migrations/0307_api_key_creator_type.sql",
+	"../../migrations/0308_workspaces_manage_permission.sql",
 }
 
 // applyMigration runs them under an advisory lock: `create schema if not

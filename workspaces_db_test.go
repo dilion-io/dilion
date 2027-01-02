@@ -431,13 +431,16 @@ func TestWorkspaceDeletion(t *testing.T) {
 	}
 }
 
-// Entering races with being removed and with signing out everywhere. Whoever
+// Entering races with being removed and with signing out. Whoever
 // wins, no session may be left once the other side has returned.
 func TestWorkspaceEntryRaces(t *testing.T) {
 	e := newWorkspaceEnv(t, nil)
 	owner := e.signup()
 	for name, end := range map[string]func(ws string, u wsTokens) int{
 		"removal": func(ws string, u wsTokens) int { return e.do("DELETE", memberPath(ws, u.User.ID), e.admin, nil, nil) },
+		"local sign-out": func(_ string, u wsTokens) int {
+			return e.do("POST", "/auth/v1/logout?scope=local", u.Access, nil, nil)
+		},
 		"admin logout": func(_ string, u wsTokens) int {
 			return e.do("DELETE", "/auth/v1/admin/users/"+u.User.ID+"/sessions", e.admin, nil, nil)
 		},
@@ -481,6 +484,34 @@ func TestWorkspaceEntryRaces(t *testing.T) {
 			}
 			t.Logf("%d of 180 entries won", entered)
 		})
+	}
+}
+
+// A member is signed out while their client refreshes. Each has locks the other
+// needs; neither may fail for it.
+func TestWorkspaceLogoutDuringRefresh(t *testing.T) {
+	e := newWorkspaceEnv(t, nil)
+	user := e.signup()
+	ws := e.workspace(user.User.ID, nil)
+	for i := range 40 {
+		s := e.enter(ws, user.Access)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				if code := e.do("POST", "/auth/v1/token?grant_type=refresh_token", "",
+					map[string]any{"refresh_token": s.Refresh}, nil); code >= 500 {
+					t.Errorf("refresh = %d", code)
+				}
+			})
+		}
+		time.Sleep(time.Duration(i%10) * 200 * time.Microsecond)
+		if code := e.do("POST", memberPath(ws, user.User.ID)+"/logout", e.admin, nil, nil); code != 200 {
+			t.Errorf("logout = %d, want 200", code)
+		}
+		wg.Wait()
+		if e.alive(s) {
+			t.Fatalf("round %d: still signed in", i)
+		}
 	}
 }
 

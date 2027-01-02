@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -89,6 +90,14 @@ func (m *Mount) GrantWorkspaceSession(ctx context.Context, req WorkspaceSessionR
 		if from.UserID != req.UserID || from.OAuthClientID != nil || !a.sessionStillValid(from, now) {
 			return ErrSessionNotFound
 		}
+		// A sign-in that SESSIONS_SINGLE_PER_USER has retired cannot refresh;
+		// nor may it live on in a workspace.
+		if err := a.checkSinglePerUser(ctx, tx, from, nil, now); err != nil {
+			if status, _, ok := IsHTTPError(err); ok && status < http.StatusInternalServerError {
+				return ErrSessionNotFound
+			}
+			return err
+		}
 		u, err := a.loadUserWithIdentities(ctx, tx, req.UserID)
 		if isNoRows(err) {
 			return ErrSessionNotFound
@@ -101,10 +110,12 @@ func (m *Mount) GrantWorkspaceSession(ctx context.Context, req WorkspaceSessionR
 		}
 
 		id := uuid.NewString()
-		if err := continueSession(ctx, tx, from.ID, id, req.UserAgent, req.IP, now); err != nil {
+		if ok, err := continueSession(ctx, tx, from.ID, id, req.UserAgent, req.IP, now); err != nil {
 			return internalServerError("Error creating session").withInternal(err)
+		} else if !ok {
+			return ErrSessionNotFound
 		}
-		if err := workspace.BindSession(ctx, tx, id, req.WorkspaceID, req.UserID); err != nil {
+		if err := workspace.BindSession(ctx, tx, id, from.ID, req.WorkspaceID, req.UserID); err != nil {
 			return internalServerError("Error creating session").withInternal(err)
 		}
 		refresh, err := newRefreshToken()
@@ -133,22 +144,24 @@ func (m *Mount) GrantWorkspaceSession(ctx context.Context, req WorkspaceSessionR
 
 // continueSession copies a session under a new id: its age, expiry, assurance
 // level and authentication methods. factor_id goes with them, because
-// unenrolling the factor lowers the sessions that name it.
-func continueSession(ctx context.Context, tx querier, from, id, userAgent, ip string, now time.Time) error {
+// unenrolling the factor lowers the sessions that name it. False means from
+// ended since it was read.
+func continueSession(ctx context.Context, tx querier, from, id, userAgent, ip string, now time.Time) (bool, error) {
 	if net.ParseIP(ip) == nil {
 		ip = "" // a peer without an address, such as a unix socket
 	}
-	if _, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		insert into auth.sessions (id, user_id, created_at, updated_at, refreshed_at, not_after, aal, factor_id, user_agent, ip)
 		select $2::uuid, user_id, created_at, $3, $4, not_after, aal, factor_id, nullif($5, ''), nullif($6, '')::inet
-		from auth.sessions where id = $1::uuid`, from, id, now, now.UTC(), userAgent, ip); err != nil {
-		return err
+		from auth.sessions where id = $1::uuid`, from, id, now, now.UTC(), userAgent, ip)
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
 	}
-	_, err := tx.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 		insert into auth.mfa_amr_claims (id, session_id, created_at, updated_at, authentication_method)
 		select gen_random_uuid(), $2::uuid, created_at, updated_at, authentication_method
 		from auth.mfa_amr_claims where session_id = $1::uuid`, from, id)
-	return err
+	return err == nil, err
 }
 
 // setWorkspaceClaims puts the session's workspace into claims, or takes the
@@ -178,6 +191,31 @@ func (a *api) sessionWorkspace(ctx context.Context, q querier, sessionID string)
 		return nil, internalServerError("Database error loading workspace").withInternal(err)
 	}
 	return b, nil
+}
+
+// endContinuations ends the workspace sessions that continue the sign-in
+// sessionID. Call it before ending that session.
+func (a *api) endContinuations(ctx context.Context, tx querier, userID, sessionID string) error {
+	if !a.cfg.Workspaces.Enabled {
+		return nil
+	}
+	if err := lockUserSessions(ctx, tx, userID); err != nil {
+		return err
+	}
+	return workspace.EndContinuations(ctx, tx, sessionID)
+}
+
+// endStolenSession ends a session whose refresh token was replayed. Whoever
+// has the token may have entered workspaces with it, or hold it because they
+// did, so the whole sign-in goes.
+func (a *api) endStolenSession(ctx context.Context, tx querier, userID, sessionID string) error {
+	if !a.cfg.Workspaces.Enabled {
+		return deleteSession(ctx, tx, sessionID)
+	}
+	if err := lockUserSessions(ctx, tx, userID); err != nil {
+		return err
+	}
+	return workspace.EndSignIn(ctx, tx, sessionID)
 }
 
 // IsHTTPError unwraps the gotrue-shaped error of a Mount method into its

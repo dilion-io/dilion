@@ -8,6 +8,7 @@
 //	01xx      auth.*            (Supabase Auth compatible surface)
 //	02xx      dilion_privacy.*, dilion_pii.*
 //	03xx      dilion_authz.*, dilion_audit.*
+//	04xx      dilion_workspace.*
 package migrations
 
 import "embed"

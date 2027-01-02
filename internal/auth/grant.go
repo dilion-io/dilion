@@ -413,7 +413,7 @@ func (a *api) handleRefreshTokenReuse(ctx context.Context, tx querier, r *http.R
 		}
 	}
 	if rt.SessionID != nil {
-		if derr := deleteSession(ctx, tx, *rt.SessionID); derr != nil {
+		if derr := a.endStolenSession(ctx, tx, rt.UserID, *rt.SessionID); derr != nil {
 			return nil, internalServerError("Error destroying session after detected refresh token reuse").withInternal(derr)
 		}
 	}

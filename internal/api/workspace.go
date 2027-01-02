@@ -5,7 +5,8 @@ package api
 // Three kinds of caller, each with its own operations:
 //
 //   - an operator holding workspaces.manage creates and deletes workspaces and
-//     adds members. It may also do everything an owner may, in any workspace.
+//     adds members. It may also do everything an owner may, in any workspace,
+//     except through a session of that workspace, where its role there counts.
 //   - a member whose session is bound to the workspace in the path manages its
 //     other members as far as their role there allows. No management-plane
 //     permission is involved, and none follows: a workspace's owner has no
@@ -250,7 +251,7 @@ func workspaceCaller(ctx context.Context) workspace.Caller {
 	if ri := requestInfoFrom(ctx); ri.Member {
 		return workspace.Caller{UserID: ri.Actor.ID}
 	}
-	return workspace.Caller{}
+	return workspace.Caller{Operator: true}
 }
 
 func (r *registrar) workspaceMemberOp(id, method, path, summary, who string, status int) huma.Operation {
