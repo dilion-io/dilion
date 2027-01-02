@@ -459,8 +459,20 @@ func deleteSession(ctx context.Context, q querier, id string) error {
 	return err
 }
 
+// lockUserSessions makes a deletion of several sessions wait for a session
+// that is being started from one of them (GrantWorkspaceSession), which shares
+// this row. Without it that session, not yet visible to the delete, would
+// survive a sign-out. Ordinary sign-ins are not held up.
+func lockUserSessions(ctx context.Context, q querier, userID string) error {
+	_, err := q.Exec(ctx, `select 1 from auth.users where id = $1::uuid for no key update`, userID)
+	return err
+}
+
 // deleteUserSessions is gotrue's models.Logout (global scope).
 func deleteUserSessions(ctx context.Context, q querier, userID string) error {
+	if err := lockUserSessions(ctx, q, userID); err != nil {
+		return err
+	}
 	if _, err := q.Exec(ctx, `delete from auth.sessions where user_id = $1::uuid`, userID); err != nil {
 		return err
 	}
@@ -473,6 +485,9 @@ func deleteUserSessions(ctx context.Context, q querier, userID string) error {
 
 // deleteOtherUserSessions is gotrue's models.LogoutAllExceptMe.
 func deleteOtherUserSessions(ctx context.Context, q querier, userID, keepSessionID string) error {
+	if err := lockUserSessions(ctx, q, userID); err != nil {
+		return err
+	}
 	_, err := q.Exec(ctx,
 		`delete from auth.sessions where user_id = $1::uuid and id <> $2::uuid`, userID, keepSessionID)
 	return err

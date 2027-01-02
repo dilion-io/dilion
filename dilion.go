@@ -15,6 +15,7 @@
 //	/auth/v1/*      Supabase Auth compatible (chi, hand-written JSON contract)
 //	/privacy/v1/*   compliance API (huma, OpenAPI 3.1 generated)
 //	/iam/v1/*       management-plane RBAC API (huma)
+//	/workspace/v1/* workspaces within one database, when enabled (huma)
 //	/healthz        liveness; /readyz database readiness
 //
 // Prometheus metrics are not on Handler: MetricsHandler serves them, and
@@ -765,6 +766,9 @@ func (s *Server) buildRouter() *chi.Mux {
 	}
 	api.RegisterPrivacyAPI(humaAPI, s.instances.PrivacyService, deps)
 	api.RegisterIAMAPI(humaAPI, deps)
+	if s.cfg.authConfig.Workspaces.Enabled {
+		api.RegisterWorkspaceAPI(humaAPI, s.authMount, deps)
+	}
 
 	return r
 }

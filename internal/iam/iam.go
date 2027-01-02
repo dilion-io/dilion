@@ -80,6 +80,9 @@ const (
 	// put in a custom role or an API key (OwnerOnlyPermissions). Seeded by
 	// migration 0306.
 	PermAuthSettingsManage = "auth.settings.manage"
+	// PermWorkspacesManage guards creating and deleting workspaces and adding
+	// members to any of them (/workspace/v1). Seeded by migration 0308.
+	PermWorkspacesManage = "workspaces.manage"
 )
 
 // OwnerOnlyPermissions are held by the builtin owner role alone: they cannot
@@ -88,12 +91,13 @@ var OwnerOnlyPermissions = []string{PermAuthSettingsManage}
 
 // BuiltinPermissions is the authoritative list seeded by migrations 0300
 // (all but pii.write), 0302 (pii.write), 0303 (users.admin), 0304
-// (consents.write) and 0305 (roles.manage).
+// (consents.write), 0305 (roles.manage), 0306 (auth.settings.manage) and 0308
+// (workspaces.manage).
 var BuiltinPermissions = []string{
 	PermUsersRead, PermPIIRead, PermPIIReveal, PermPIIWrite, PermPIIExport,
 	PermConsentsWrite, PermPrivacyRequestsManage, PermHoldsManage, PermPoliciesManage,
 	PermDestinationsManage, PermKeysManage, PermRolesManage, PermAuditRead, PermUsersAdmin,
-	PermAuthSettingsManage,
+	PermAuthSettingsManage, PermWorkspacesManage,
 }
 
 // Builtin role ids seeded by migration 0300.

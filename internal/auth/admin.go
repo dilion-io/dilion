@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/dilion-io/dilion/internal/audit"
+	"github.com/dilion-io/dilion/internal/workspace"
 	"github.com/dilion-io/dilion/ports"
 )
 
@@ -580,7 +581,12 @@ func (a *api) adminDeleteUser(w http.ResponseWriter, r *http.Request) error {
 			return internalServerError("Error revoking user's roles").withInternal(rerr)
 		}
 
-		// (4) The account.
+		// (4) Its workspaces.
+		if werr := workspace.RemoveUser(ctx, tx, user.ID); werr != nil {
+			return internalServerError("Error ending user's workspace memberships").withInternal(werr)
+		}
+
+		// (5) The account.
 		if params.ShouldSoftDelete {
 			if user.DeletedAt != nil {
 				return nil // already soft deleted; upstream is a no-op here

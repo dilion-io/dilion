@@ -619,6 +619,15 @@ type OAuthServerConfig struct {
 	Enabled bool `json:"enabled"`
 }
 
+// WorkspacesConfig turns on workspaces within one database
+// (docs/workspaces.md). A Dilion extension: upstream has no counterpart.
+type WorkspacesConfig struct {
+	// Enabled mounts /workspace/v1 and puts workspace_id and workspace_role
+	// into the tokens of workspace sessions. Both names are then reserved: a
+	// token hook that sets them is overruled.
+	Enabled bool `json:"enabled"`
+}
+
 // CORSConfig mirrors upstream conf.CORSConfiguration.
 type CORSConfig struct {
 	// AllowedHeaders mirrors GOTRUE_CORS_ALLOWED_HEADERS: EXTRA headers, added
@@ -683,6 +692,7 @@ type Config struct {
 	Passkeys    PasskeyConfig     `json:"passkeys"`
 	SAML        SAMLConfig        `json:"saml"`
 	OAuthServer OAuthServerConfig `json:"oauth_server"`
+	Workspaces  WorkspacesConfig  `json:"workspaces"`
 	CORS        CORSConfig        `json:"cors"`
 
 	// CleanupEnabled mirrors GOTRUE_DB_CLEANUP_ENABLED (Dilion default TRUE;
@@ -915,6 +925,7 @@ func LoadConfig() (*Config, error) {
 	c.SAML.PrivateKey = envString("SAML_PRIVATE_KEY", c.SAML.PrivateKey)
 	c.SAML.CertificateHost = envString("SAML_CERTIFICATE_HOST", c.SAML.CertificateHost)
 	c.OAuthServer.Enabled = envBool("OAUTH_SERVER_ENABLED", c.OAuthServer.Enabled, fail)
+	c.Workspaces.Enabled = envBool("WORKSPACES_ENABLED", c.Workspaces.Enabled, fail)
 
 	// Transport.
 	c.CORS.AllowedHeaders = envStringSlice("CORS_ALLOWED_HEADERS", c.CORS.AllowedHeaders)

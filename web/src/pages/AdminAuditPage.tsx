@@ -78,6 +78,16 @@ const ACTION_GROUPS: readonly { readonly label: string; readonly actions: readon
     ],
   },
   {
+    label: 'Workspaces',
+    actions: [
+      'WORKSPACE_READ',
+      'WORKSPACE_CHANGED',
+      'WORKSPACE_MEMBER_CHANGED',
+      'WORKSPACE_SESSION_CREATED',
+      'WORKSPACE_SESSIONS_REVOKED',
+    ],
+  },
+  {
     label: 'Security',
     actions: ['SERVICE_ROLE_USED', 'PERMISSION_DENIED'],
   },

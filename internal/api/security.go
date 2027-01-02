@@ -220,6 +220,11 @@ var errorStatuses = []int{
 // check yields nil.
 func (d Deps) userSessionProblem(ctx context.Context, userID, sessionID string, needAAL2 bool) *Problem {
 	as, err := d.lookupSession(ctx, userID, sessionID)
+	return d.assuranceProblem(ctx, as, err, needAAL2)
+}
+
+// assuranceProblem is userSessionProblem for a lookup already made.
+func (d Deps) assuranceProblem(ctx context.Context, as auth.SessionAssurance, err error, needAAL2 bool) *Problem {
 	switch {
 	case errors.Is(err, auth.ErrSessionNotFound):
 		return NewProblem(http.StatusUnauthorized, httpapi.CodeUnauthenticated,

@@ -466,6 +466,39 @@ components:
         - name
         - permissions
       type: object
+    CreateWorkspaceBody:
+      additionalProperties: false
+      properties:
+        name:
+          description: Display name.
+          maxLength: 200
+          minLength: 1
+          type: string
+        owner_user_id:
+          description: Account that becomes the first OWNER.
+          format: uuid
+          type: string
+      required:
+        - name
+      type: object
+    CreateWorkspaceMemberBody:
+      additionalProperties: false
+      properties:
+        role:
+          description: Role in the workspace.
+          enum:
+            - OWNER
+            - ADMIN
+            - MEMBER
+          type: string
+        user_id:
+          description: An existing account.
+          format: uuid
+          type: string
+      required:
+        - user_id
+        - role
+      type: object
     Destination:
       additionalProperties: false
       properties:
@@ -599,6 +632,42 @@ components:
         items:
           items:
             $ref: "#/components/schemas/LegalHold"
+          type: array
+        next_cursor:
+          type:
+            - string
+            - "null"
+      required:
+        - items
+        - next_cursor
+      type: object
+    MeWorkspace:
+      additionalProperties: false
+      properties:
+        id:
+          description: Workspace identifier.
+          type: string
+        name:
+          description: Display name.
+          type: string
+        role:
+          description: The caller's role in it.
+          enum:
+            - OWNER
+            - ADMIN
+            - MEMBER
+          type: string
+      required:
+        - id
+        - name
+        - role
+      type: object
+    MeWorkspacePage:
+      additionalProperties: false
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/MeWorkspace"
           type: array
         next_cursor:
           type:
@@ -1126,6 +1195,30 @@ components:
           description: Fields to upsert, keyed by field name.
           type: object
       type: object
+    UpdateWorkspaceBody:
+      additionalProperties: false
+      properties:
+        name:
+          description: Display name.
+          maxLength: 200
+          minLength: 1
+          type: string
+      required:
+        - name
+      type: object
+    UpdateWorkspaceMemberBody:
+      additionalProperties: false
+      properties:
+        role:
+          description: New role in the workspace.
+          enum:
+            - OWNER
+            - ADMIN
+            - MEMBER
+          type: string
+      required:
+        - role
+      type: object
     UserMatch:
       additionalProperties: false
       properties:
@@ -1165,6 +1258,137 @@ components:
       required:
         - items
         - next_cursor
+      type: object
+    Workspace:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        id:
+          description: Workspace identifier.
+          examples:
+            - ws_1f0c0b6a7d5e4a2b9c8d7e6f5a4b3c2d
+          type: string
+        name:
+          description: Display name.
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - name
+        - created_at
+        - updated_at
+      type: object
+    WorkspaceLogout:
+      additionalProperties: false
+      properties:
+        revoked_sessions:
+          description: How many sessions ended.
+          format: int64
+          type: integer
+      required:
+        - revoked_sessions
+      type: object
+    WorkspaceMember:
+      additionalProperties: false
+      properties:
+        created_at:
+          description: When the account joined.
+          format: date-time
+          type: string
+        role:
+          description: Role in this workspace.
+          enum:
+            - OWNER
+            - ADMIN
+            - MEMBER
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+        user_id:
+          description: The member's account.
+          format: uuid
+          type: string
+        workspace_id:
+          type: string
+      required:
+        - workspace_id
+        - user_id
+        - role
+        - created_at
+        - updated_at
+      type: object
+    WorkspaceMemberPage:
+      additionalProperties: false
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/WorkspaceMember"
+          type: array
+        next_cursor:
+          type:
+            - string
+            - "null"
+      required:
+        - items
+        - next_cursor
+      type: object
+    WorkspacePage:
+      additionalProperties: false
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/Workspace"
+          type: array
+        next_cursor:
+          type:
+            - string
+            - "null"
+      required:
+        - items
+        - next_cursor
+      type: object
+    WorkspaceSession:
+      additionalProperties: false
+      properties:
+        access_token:
+          description: Carries the claims workspace_id and workspace_role.
+          type: string
+        expires_at:
+          description: Unix time the access token expires at.
+          format: int64
+          type: integer
+        expires_in:
+          description: Seconds until the access token expires.
+          format: int64
+          type: integer
+        refresh_token:
+          description: Redeemed at POST /auth/v1/token?grant_type=refresh_token like any other.
+          type: string
+        token_type:
+          enum:
+            - bearer
+          type: string
+        workspace_id:
+          type: string
+        workspace_role:
+          enum:
+            - OWNER
+            - ADMIN
+            - MEMBER
+          type: string
+      required:
+        - access_token
+        - token_type
+        - expires_in
+        - expires_at
+        - refresh_token
+        - workspace_id
+        - workspace_role
       type: object
   securitySchemes:
     bearerAuth:
@@ -4250,6 +4474,868 @@ paths:
       summary: Reveal a user's original PII
       tags:
         - privacy
+  /workspace/v1/me/workspaces:
+    get:
+      description: "Self-service: requires a `role=authenticated` end-user access token and acts only on that token's subject. No RBAC role is required (ownership is the authority, §2.11)."
+      operationId: listMeWorkspaces
+      parameters:
+        - description: Page size.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 20
+            description: Page size.
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: Opaque cursor from a previous response.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Opaque cursor from a previous response.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeWorkspacePage"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - bearerAuth: []
+      summary: List the workspaces I belong to
+      tags:
+        - me
+  /workspace/v1/workspaces:
+    get:
+      description: Requires permission `workspaces.manage`.
+      operationId: listWorkspaces
+      parameters:
+        - description: Page size.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 20
+            description: Page size.
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: Opaque cursor from a previous response.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Opaque cursor from a previous response.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspacePage"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - bearerAuth: []
+      summary: List workspaces
+      tags:
+        - workspace
+    post:
+      description: Requires permission `workspaces.manage`.
+      operationId: createWorkspace
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWorkspaceBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+          description: Created
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - bearerAuth: []
+      summary: Create a workspace
+      tags:
+        - workspace
+  /workspace/v1/workspaces/{workspaceId}:
+    delete:
+      description: Requires permission `workspaces.manage`.
+      operationId: deleteWorkspace
+      parameters:
+        - in: path
+          name: workspaceId
+          required: true
+          schema:
+            pattern: ^ws_[0-9a-f]{32}$
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - bearerAuth: []
+      summary: Delete a workspace, its memberships and its sessions
+      tags:
+        - workspace
+    get:
+      description: Requires permission `workspaces.manage`.
+      operationId: getWorkspace
+      parameters:
+        - in: path
+          name: workspaceId
+          required: true
+          schema:
+            pattern: ^ws_[0-9a-f]{32}$
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - bearerAuth: []
+      summary: Get a workspace
+      tags:
+        - workspace
+    patch:
+      description: Requires permission `workspaces.manage`.
+      operationId: updateWorkspace
+      parameters:
+        - in: path
+          name: workspaceId
+          required: true
+          schema:
+            pattern: ^ws_[0-9a-f]{32}$
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWorkspaceBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - bearerAuth: []
+      summary: Rename a workspace
+      tags:
+        - workspace
+  /workspace/v1/workspaces/{workspaceId}/members:
+    get:
+      description: For an OWNER or ADMIN, with a session of this workspace (verified with the second factor if the user has one), or a caller with permission `workspaces.manage`.
+      operationId: listWorkspaceMembers
+      parameters:
+        - in: path
+          name: workspaceId
+          required: true
+          schema:
+            pattern: ^ws_[0-9a-f]{32}$
+            type: string
+        - description: Page size.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 20
+            description: Page size.
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: Opaque cursor from a previous response.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Opaque cursor from a previous response.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceMemberPage"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - bearerAuth: []
+      summary: List a workspace's members
+      tags:
+        - workspace
+    post:
+      description: Requires permission `workspaces.manage`.
+      operationId: createWorkspaceMember
+      parameters:
+        - in: path
+          name: workspaceId
+          required: true
+          schema:
+            pattern: ^ws_[0-9a-f]{32}$
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWorkspaceMemberBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceMember"
+          description: Created
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - bearerAuth: []
+      summary: Add an account to a workspace
+      tags:
+        - workspace
+  /workspace/v1/workspaces/{workspaceId}/members/{userId}:
+    delete:
+      description: For an OWNER, an ADMIN removing a MEMBER, or the member leaving, with a session of this workspace (verified with the second factor if the user has one), or a caller with permission `workspaces.manage`.
+      operationId: removeWorkspaceMember
+      parameters:
+        - in: path
+          name: workspaceId
+          required: true
+          schema:
+            pattern: ^ws_[0-9a-f]{32}$
+            type: string
+        - in: path
+          name: userId
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - bearerAuth: []
+      summary: Remove a member and end their sessions here
+      tags:
+        - workspace
+    patch:
+      description: For an OWNER, with a session of this workspace (verified with the second factor if the user has one), or a caller with permission `workspaces.manage`.
+      operationId: updateWorkspaceMember
+      parameters:
+        - in: path
+          name: workspaceId
+          required: true
+          schema:
+            pattern: ^ws_[0-9a-f]{32}$
+            type: string
+        - in: path
+          name: userId
+          required: true
+          schema:
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWorkspaceMemberBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceMember"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - bearerAuth: []
+      summary: Change a member's role
+      tags:
+        - workspace
+  /workspace/v1/workspaces/{workspaceId}/members/{userId}/logout:
+    post:
+      description: For an OWNER, an ADMIN signing out a MEMBER, or the member, with a session of this workspace (verified with the second factor if the user has one), or a caller with permission `workspaces.manage`.
+      operationId: logoutWorkspaceMember
+      parameters:
+        - in: path
+          name: workspaceId
+          required: true
+          schema:
+            pattern: ^ws_[0-9a-f]{32}$
+            type: string
+        - in: path
+          name: userId
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceLogout"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - bearerAuth: []
+      summary: End a member's sessions in this workspace
+      tags:
+        - workspace
+  /workspace/v1/workspaces/{workspaceId}/sessions:
+    post:
+      description: "Self-service: requires a `role=authenticated` end-user access token and acts only on that token's subject. No RBAC role is required (ownership is the authority, §2.11). Starts a session bound to the workspace, next to the one the token belongs to. 404 if the workspace does not exist or the caller is not a member."
+      operationId: createWorkspaceSession
+      parameters:
+        - in: path
+          name: workspaceId
+          required: true
+          schema:
+            pattern: ^ws_[0-9a-f]{32}$
+            type: string
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceSession"
+          description: Created
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - bearerAuth: []
+      summary: Enter a workspace
+      tags:
+        - me
 security:
   - bearerAuth: []
 servers:

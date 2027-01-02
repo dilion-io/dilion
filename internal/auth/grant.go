@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/dilion-io/dilion/internal/workspace"
 )
 
 // ---- grant registry --------------------------------------------------------
@@ -472,12 +474,21 @@ func (a *api) checkSinglePerUser(ctx context.Context, q querier, sess *session, 
 		return internalServerError("Error loading sessions").withInternal(err)
 	}
 
+	// One session per user means one per workspace, and one outside them:
+	// entering a workspace must not sign the user out where they came from.
+	var workspaces map[string]string
+	if a.cfg.Workspaces.Enabled {
+		if workspaces, err = workspace.SessionWorkspaces(ctx, q, sess.UserID); err != nil {
+			return internalServerError("Error loading sessions").withInternal(err)
+		}
+	}
+
 	// The presented token's updated_at counts as activity on THIS session, but
 	// says nothing about any other session — upstream passes nil there.
 	mine := sess.lastRefreshedAt(rt)
 
 	for _, other := range others {
-		if other.ID == sess.ID {
+		if other.ID == sess.ID || workspaces[other.ID] != workspaces[sess.ID] {
 			continue
 		}
 		if !a.sessionStillValid(other, now) {

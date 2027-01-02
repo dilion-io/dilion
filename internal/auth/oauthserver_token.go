@@ -330,6 +330,8 @@ func (a *api) issueOAuthAccessToken(ctx context.Context, q querier, u *User, ses
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	// An application is granted scopes, never a workspace.
+	a.setWorkspaceClaims(claims, nil)
 
 	token, err := ts.Sign(ctx, ports.Claims{
 		Subject:   u.ID,
